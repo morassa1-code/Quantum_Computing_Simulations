@@ -32,6 +32,7 @@ import matplotlib.pyplot as plt
 import qutip as qt
 import scipy.constants as sc
 import scqubits as scq
+from scipy.optimize import linear_sum_assignment
 from scipy.optimize import least_squares
 from scqubits.core import units as scq_units
 from scqubits.core.noise import CONSTANTS, NOISE_PARAMS
@@ -87,14 +88,16 @@ def measure(**kw):
     rs = dyn.readout_summary()
     delta = dyn.tr_detuning
     f01 = dyn.f01
+    g01 = dyn.ladder_couplings()[0][0]
     out = dict(
         f01=f01, alpha=dyn.anharmonicity,
         # theory for the bare qubit: Koch et al. E_01 = sqrt(8 EJ EC) - EC
         f01_koch=np.sqrt(8 * ej_eff(p['ej'], p['flux'], p['d']) * p['ec']) - p['ec'],
         f01_dressed=dyn.f01_dressed,
         # dressed qubit frequency, theory: 2nd-order perturbation and exact one-excitation JC
-        f01_pert2=f01 + p['g'] ** 2 / delta,
-        f01_jc_exact=0.5 * (f01 + p['f_res']) + np.sign(delta) * np.sqrt(delta ** 2 / 4 + p['g'] ** 2),
+        # the 0 <-> 1 coupling of the model is g01 = g |<0|n|1>|, not the bare g
+        f01_pert2=f01 + g01 ** 2 / delta,
+        f01_jc_exact=0.5 * (f01 + p['f_res']) + np.sign(delta) * np.sqrt(delta ** 2 / 4 + g01 ** 2),
         chi_jc=rs['jc']['chi'], chi_disp=rs['disp']['chi'], chi_analytic=dyn.chi,
         f_res_0=rs['jc']['f_res_0'], f_res_1=rs['jc']['f_res_1'],
         n_crit=dyn.n_crit, detuning=delta,
@@ -179,20 +182,30 @@ def fig_transmon_levels(run_dir, quick):
 TRACKED_STATES = [(1, 0), (2, 0), (0, 1), (1, 1), (2, 1), (0, 2), (1, 2), (2, 2)]
 
 
-def joint_levels(**kw):
-    """Dressed energies (GHz, relative to the dressed |0,0>) of the tracked bare states.
+N_SECTORS = [1, 2, 3]   # N = q + n; sectors up to N = 3 are complete in the truncated space
 
-    Each bare state |q, n> is followed through the sweep as the eigenstate of the full
-    transmon + resonator Hamiltonian with the largest overlap with it, so every curve keeps
-    its label through the avoided crossings.
+
+def joint_levels(**kw):
+    """Eigenvalues (GHz, relative to the |0,0> ground state) of each excitation sector.
+
+    H conserves N = q + n (transmon level + photons), so it is block diagonal. Each block
+    is diagonalised on its own and its eigenvalues are sorted: levels within a block never
+    cross (avoided crossings), levels of different blocks cross freely. Returns
+    {N: (energies ascending, labels)} where labels[m] = (q, n) is the bare state with the
+    largest weight in eigenvector m (only a name for the level; it is ambiguous mid-crossing).
     """
     dyn = build(**kw)
     n_q, n_r = BASE['n_levels'], BASE['n_res']
-    evals, evecs = dyn.readout_hamiltonian().eigenstates()
-    bare = lambda q, n: qt.tensor(qt.basis(n_q, q), qt.basis(n_r, n))
-    dressed = lambda q, n: evals[int(np.argmax([abs(bare(q, n).overlap(v)) for v in evecs]))]
-    e0 = dressed(0, 0)
-    return [dressed(q, n) - e0 for q, n in TRACKED_STATES]
+    H = dyn.readout_hamiltonian().full().real
+    N = (np.arange(n_q)[:, None] + np.arange(n_r)[None, :]).ravel()   # tensor ordering: q major
+    e0 = H[0, 0]                                                       # sector N = 0 is |0,0>
+    out = {}
+    for n in N_SECTORS:
+        idx = np.flatnonzero(N == n)                  # flat indices of the sector's bare states
+        w, v = np.linalg.eigh(H[np.ix_(idx, idx)])
+        labels = [divmod(int(idx[np.argmax(np.abs(v[:, m]))]), n_r) for m in range(len(w))]
+        out[n] = (w - e0, labels)
+    return out
 
 
 def fig_resonator_levels(run_dir, quick):
@@ -200,19 +213,45 @@ def fig_resonator_levels(run_dir, quick):
     panels = [('f_res', grid('f_res', n_pts), 'resonator frequency f_res (GHz)'),
               ('g', grid('g', n_pts), 'coupling g (GHz)'),
               ('flux', grid('flux', n_pts), 'flux (Φ0)')]
-    colors = plt.cm.tab10(np.arange(len(TRACKED_STATES)))
+    colors = {n: plt.cm.tab10(i) for i, n in enumerate(N_SECTORS)}
     fig, axes = plt.subplots(1, 3, figsize=(18, 6.5))
+
+    def draw(ax, xs, **kw):
+        e = [joint_levels(**{**kw, name: x}) for x in xs]
+        styles = ['-', '--', ':', '-.']
+        for n in N_SECTORS:
+            for m in range(n + 1):
+                ax.plot(xs, [row[n][0][m] for row in e], lw=1.6, color=colors[n],
+                        ls=styles[m], label=f'N = {n}' if m == 0 else None)
+                # name each curve by its dominant bare state at both ends of the sweep, where
+                # the coupling mixes least
+                for i, ha, dx in ((0, 'right', -4), (-1, 'left', 4)):
+                    q, k = e[i][n][1][m]
+                    ax.annotate(f'|{q},{k}⟩', (xs[i], e[i][n][0][m]), xytext=(dx, 0),
+                                textcoords='offset points', ha=ha, va='center', fontsize=7,
+                                color=colors[n])
+        ax.margins(x=0.1)
+
     for ax, (name, xs, xl) in zip(axes, panels):
-        e = np.array([joint_levels(**{name: x}) for x in xs])
-        for k, (q, n) in enumerate(TRACKED_STATES):
-            ax.plot(xs, e[:, k], lw=1.4, color=colors[k], label=f'|{q},{n}⟩')
+        draw(ax, xs)
         ax.set(xlabel=xl, ylabel='E - E(|0,0⟩) (GHz)',
-               title=f'transmon ⊗ resonator levels vs {name}\n(avoided crossings at f01 = f_res)')
+               title=f'transmon ⊗ resonator levels vs {name}\n'
+                     '(same-N levels repel, different-N levels cross)')
         ax.grid(alpha=0.3)
+    # zoom on the N = 1 avoided crossing: the gap (~2g) is invisible on the full-range axes
+    ax = axes[0].inset_axes([0.1, 0.68, 0.36, 0.3])
+    name = 'f_res'
+    zs = np.linspace(6.8, 8.2, 80)
+    ez = [joint_levels(f_res=x)[1][0] for x in zs]
+    for m in range(2):
+        ax.plot(zs, [row[m] for row in ez], lw=1.4, color=colors[1], ls=['-', '--'][m])
+    ax.set_title('zoom: N = 1 gap ≈ 2g', fontsize=8)
+    ax.tick_params(labelsize=7)
+    ax.grid(alpha=0.3)
     handles, labels = axes[0].get_legend_handles_labels()
     fig.legend(handles, labels, loc='upper center', bbox_to_anchor=(0.5, 0.0), ncol=len(labels),
-               title='|q, n⟩ = dominant bare state: transmon level q, n resonator photons '
-                     '(tracked through the avoided crossings)')
+               title='N = q + n: transmon level plus resonator photons (conserved); '
+                     'a sector holds N + 1 levels, e.g. N = 1: {|1,0⟩, |0,1⟩}')
     save_fig(fig, run_dir, '02_energy_levels_resonator.png')
 
 
@@ -677,8 +716,8 @@ def write_summary(run_dir, results, ratio, koch_err, sim_lines, eval_lines, elap
           f'{koch_err[-1]:.5f} GHz at EJ/EC={ratio[-1]:.0f} (numerical - theory)',
           '', 'Notes:',
           '  - dressed vs exact JC should be ~0: |1,0> only couples to |0,1>, so the single-excitation',
-          '    block of the multilevel model is exactly the 2-level JC (differences = state labelling',
-          '    near the crossing f01 = f_res).',
+          '    block of the multilevel model is exactly the 2-level JC with coupling g01 = g |<0|n|1>|',
+          '    (not the bare g). Remaining differences = state labelling near the crossing f01 = f_res.',
           '  - dressed vs 2nd order is the perturbation-theory error, O(g^4 / Delta^3).',
           '  - bare vs Koch: the formula drops the next term in sqrt(EC/EJ); error grows at small EJ/EC.',
           '  - kappa has no effect on f01 (only on Purcell T1); the kappa sweep shows this.',
