@@ -1,5 +1,6 @@
 from scqubits_tools import *
 
+rise_fall = {'t_rise': 10.0, 't_fall': 10.0}
 
 if __name__ == '__main__':
     # GHz
@@ -8,23 +9,25 @@ if __name__ == '__main__':
     f_res = 5.0
     kappa = 0.001
     g = 0.1
+    detuning_factor = 0.00002
+    flux = 1.0
 
-    tmon = make_transmon(ej, ec)
+    tmon = make_transmon(ej, ec, flux=flux)
     resonator = make_resonator(f_res=f_res)
-    dyn = Transmon_Resonator_Dynamics(tmon, resonator=resonator, g=g, kappa=kappa)
+    dyn = Transmon_Resonator_Dynamics(tmon, resonator=resonator, g=g, kappa=kappa, q_cap=5e6)
     readout = dyn.readout_summary()
     disp = readout['jc']
 
-    t1_fit, t_t1, p_t1, fit_t1 = dyn.measure_t1()
-    t2_fit, t_t2, p_t2, fit_t2, env_t2 = dyn.measure_t2()
+    x_gate = XGate(np.pi, sigma=5.0, **rise_fall)
+    t1_fit, t_t1, p_t1, fit_t1 = dyn.measure_t1(**rise_fall, pulse=x_gate)
+    t2_fit, t_t2, p_t2, fit_t2, env_t2 = dyn.measure_t2(**rise_fall, detuning=dyn.f01 * detuning_factor)
 
-    x_gate = XGate(np.pi, sigma=5.0)
     t_pulse, traj = dyn.apply_gate(x_gate)
     pops = dyn.populations(traj)
-    x_gate.frequency_spectrum(omega_q=dyn.f01*TWO_PI, save_as='x_pi_frequency_spectrum')
+    # x_gate.frequency_spectrum(omega_q=dyn.f01*TWO_PI, save_as='x_pi_frequency_spectrum')
     # x_gate.plot_bloch_trajectory()
 
-    fig, axes = plt.subplots(1, 3, figsize=(15, 4))
+    fig, axes = plt.subplots(1, 4, figsize=(20, 4))
     axes[0].plot(t_pulse, pops[:, :3])
     axes[0].set(xlabel='t (ns)', ylabel='population', title='pi pulse')
     axes[0].legend(['|0>', '|1>', '|2>'])
@@ -38,6 +41,20 @@ if __name__ == '__main__':
     axes[2].plot(t_t2 / 1e3, env_t2[1], 'r-')
     axes[2].set(xlabel='t (us)', ylabel='P(|1>)', title='Ramsey')
     axes[2].legend()
+    fft = dyn.ramsey_fft
+    f_mhz = fft['freqs'] * 1e3  # GHz -> MHz
+    axes[3].plot(f_mhz, fft['spectrum'], label='FFT of Ramsey P(|1>)')
+    axes[3].plot([], [], ' ', label=f'f01 dressed = {fft["f01_dressed"]:.6f} GHz')
+    axes[3].plot([], [], ' ', label=f'drive frequency = {fft["f_drive"]:.6f} GHz')
+    axes[3].axvline(fft['detuning'] * 1e3, color='g', ls=':', lw=2,
+                    label=f'detuning (drive - f01 dressed) = {fft["detuning"] * 1e3:.4f} MHz')
+    axes[3].axvline(fft['f_peak'] * 1e3, color='orange', ls='--',
+                    label=f'FFT peak = {fft["f_peak"] * 1e3:.4f} MHz')
+    axes[3].axvline(fft['f_fit'] * 1e3, color='r', ls='-', lw=0.8,
+                    label=f'fitted = {fft["f_fit"] * 1e3:.4f} MHz')
+    axes[3].set(xlim=(0, 5 * fft['detuning'] * 1e3), xlabel='fringe frequency (MHz)',
+                ylabel='normalized |FFT|', title='Ramsey spectrum (frame of the drive)')
+    axes[3].legend(fontsize=7)
     plt.tight_layout()
     fig_path = save_output('scq_dynamics')
 
@@ -51,6 +68,13 @@ if __name__ == '__main__':
         f'  with Purcell decay (expected): T1 = {dyn.t1_expected / 1e3:.2f} us, '
         f'T2 = {dyn.t2_expected / 1e3:.2f} us',
         f'  simulated fits (transmon + resonator): T1 = {t1_fit / 1e3:.2f} us, T2 = {t2_fit / 1e3:.2f} us',
+        '',
+        'Ramsey fringe frequency (the qubit seen from the frame rotating at the drive):',
+        f'  drive = {fft["f_drive"]:.6f} GHz, dressed f01 = {fft["f01_dressed"]:.6f} GHz, '
+        f'set detuning = {fft["detuning"] * 1e3:.4f} MHz',
+        f'  FFT peak = {fft["f_peak"] * 1e3:.4f} MHz, fitted = {fft["f_fit"] * 1e3:.4f} MHz '
+        f'(fitted - set = {(fft["f_fit"] - fft["detuning"]) * 1e6:.2f} kHz)',
+        f'  => qubit frequency seen by the Ramsey = drive - fitted = {fft["f_drive"] - fft["f_fit"]:.6f} GHz',
         '',
         *dyn.noise_channel_report(),
         '',

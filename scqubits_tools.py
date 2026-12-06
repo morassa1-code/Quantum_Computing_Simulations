@@ -8,7 +8,7 @@ import matplotlib.pyplot as plt
 from scipy.linalg import expm
 from scipy.optimize import curve_fit
 
-from simulation_tools import TransmonQubit, XGate
+from simulation_tools import TransmonQubit, XGate, get_output_dir
 
 scq.settings.PROGRESSBAR_DISABLED = False
 scq.settings.T1_DEFAULT_WARNING = False
@@ -110,7 +110,7 @@ class Transmon_Resonator_Dynamics(TransmonQubit):
 
     # ------------------------------------------------------------------ setup
 
-    def __init__(self, tmon, resonator, g, kappa=None, noise_channels=None):
+    def __init__(self, tmon, resonator, g, kappa=None, noise_channels=None, q_cap=None):
         """
         tmon : scqubits.TunableTransmon (truncated_dim = number of transmon levels).
         resonator : scqubits.Oscillator (E_osc = f_res in GHz, truncated_dim =
@@ -119,7 +119,10 @@ class Transmon_Resonator_Dynamics(TransmonQubit):
             kappa=None: no resonator decay.
         noise_channels : scqubits noise-channel names to include (default: all
             the transmon supports, see tmon.supported_noise_channels()).
+        q_cap : fixed dielectric quality factor for t1_capacitive. None keeps the
+            scqubits default, 1e6 (6 GHz / f01)^0.7 (Smith et al. 2020).
         """
+        self.q_cap = q_cap
         n = tmon.truncated_dim
         e = tmon.eigenvals(n)
         self.tmon = tmon
@@ -145,7 +148,7 @@ class Transmon_Resonator_Dynamics(TransmonQubit):
         self.transmon_H0 = self.tmon.hamiltonian()
         # self.resonator_H0 = self.resonator.hamiltonian() no such command - do something else
         # charge operator <i|n|j> in the transmon eigenbasis (n x n numpy array)
-        self.n_mat = tmon.matrixelement_table('n_operator', evals_count=n)
+        self.tmon_n_mat = tmon.matrixelement_table('n_operator', evals_count=n)
         self.tr_detuning = self.f01 - self.f_res
         _, _, chi_j = self.ladder_couplings()
         self.f_res_0 = self.f_res - chi_j[0]
@@ -155,7 +158,8 @@ class Transmon_Resonator_Dynamics(TransmonQubit):
         id_q, id_r = qt.qeye(n), qt.qeye(self.n_res)
         a = qt.Qobj(resonator.annihilation_operator())
         self._H0 = TWO_PI * self.readout_hamiltonian()
-        self._drive_op = qt.tensor(qt.Qobj(self.n_mat / abs(self.n_mat[0, 1])), id_r)
+        # normalized so <0|drive_op|1> = 1: a pulse's area is then its rotation angle
+        self._drive_op = qt.tensor(qt.Qobj(self.tmon_n_mat / abs(self.tmon_n_mat[0, 1])), id_r)
         self.c_ops = [qt.tensor(c, id_r) for c in c_ops]
         if kappa:
             self.c_ops.append(np.sqrt(TWO_PI * kappa) * qt.tensor(id_q, a))
@@ -188,7 +192,7 @@ class Transmon_Resonator_Dynamics(TransmonQubit):
         return d.reshape(len(d), self.n_levels, self.n_res)
 
     def populations(self, psi_traj):
-        """Transmon level populations, resonator traced out (shape (n_steps, n_levels))."""
+        """Transmon level populations, resonator traced out (shape (n_steps, n_q))."""
         return self._diagonals(psi_traj).sum(axis=2)
 
     def resonator_populations(self, psi_traj):
@@ -203,6 +207,10 @@ class Transmon_Resonator_Dynamics(TransmonQubit):
             return [c for c in supported if c != 't1_charge_impedance']
         return [c for c in noise_channels if c in supported]
 
+    def _noise_options(self, channel):
+        """Keyword arguments for a scqubits noise channel (only Q_cap for t1_capacitive)."""
+        return {'Q_cap': self.q_cap} if channel == 't1_capacitive' and self.q_cap else {}
+
     def coherence_times(self):
         """
         (T1, T_phi, T2) in ns of the 0<->1 transition from the scqubits noise
@@ -211,6 +219,7 @@ class Transmon_Resonator_Dynamics(TransmonQubit):
         """
         t1_channels = [c for c in self.noise_channels if c.startswith('t1')]
         tphi_channels = [c for c in self.noise_channels if c.startswith('tphi')]
+        t1_channels = [(c, self._noise_options(c)) if self._noise_options(c) else c for c in t1_channels]
         t1 = self.tmon.t1_effective(noise_channels=t1_channels) if t1_channels else np.inf
         rate_phi = sum(1.0 / getattr(self.tmon, c)() for c in tphi_channels)
         t_phi = 1.0 / rate_phi if rate_phi else np.inf
@@ -221,7 +230,7 @@ class Transmon_Resonator_Dynamics(TransmonQubit):
         lines = ['T1 noise channels (1/T1 = sum of the included rates):']
         for c in (c for c in self.tmon.supported_noise_channels() if c.startswith('t1')):
             status = 'included' if c in self.noise_channels else 'excluded'
-            lines.append(f'  {c}: T1 = {getattr(self.tmon, c)() / 1e3:.4g} us ({status})')
+            lines.append(f'  {c}: T1 = {getattr(self.tmon, c)(**self._noise_options(c)) / 1e3:.4g} us ({status})')
             lines.append(f'      {T1_CHANNEL_INFO.get(c, "no description")}')
         for c in (c for c in self.tmon.supported_noise_channels() if c.startswith('tphi')):
             status = 'included' if c in self.noise_channels else 'excluded'
@@ -256,10 +265,11 @@ class Transmon_Resonator_Dynamics(TransmonQubit):
             chi_j   = g_j^2 / detuning_j                partial dispersive shift
         All in GHz. For a transmon g_j ~ sqrt(j+1) g, like a harmonic oscillator.
         """
-        n_mat = self.n_mat
+        n_mat = self.tmon_n_mat
         e = self.tmon.eigenvals(self.n_levels)
         j = np.arange(self.n_levels - 1)
-        g_j = self.g * np.abs(n_mat[j, j + 1]) / abs(n_mat[0, 1])
+        # g_j = self.g * np.abs(n_mat[j, j + 1]) / abs(n_mat[0, 1])
+        g_j = self.g * np.abs(n_mat[j, j + 1])
         detuning_j = np.diff(e) - self.f_res
         chi_j = g_j ** 2 / detuning_j
         return g_j, detuning_j, chi_j
@@ -311,24 +321,6 @@ class Transmon_Resonator_Dynamics(TransmonQubit):
         for j, gj in enumerate(g_j):
             H += gj * (qt.tensor(proj(j, j + 1), a.dag()) + qt.tensor(proj(j + 1, j), a))
         return H
-
-    # def transmon_readout_hamiltonian(self):
-    #     """
-    #     Transmon ⊗ resonator Hamiltonian (qutip, GHz, hbar = 1) keeping all
-    #     `n_levels` transmon levels, to compare with the two-level models:
-    #         H = sum_j (E_j - E_0) |j><j| + f_r a†a + g (n / |<0|n|1>|) (a + a†)
-    #     n is the charge operator in the transmon eigenbasis. Dividing by
-    #     |<0|n|1>| makes g the coupling of the 0<->1 transition, the same g as in
-    #     the Jaynes-Cummings model; the higher transitions then couple with
-    #     their true relative matrix elements (<1|n|2> ~ sqrt(2) <0|n|1>) and the
-    #     counter-rotating terms are kept.
-    #     """
-    #     n_q = self.n_levels
-    #     n_op = qt.Qobj(self.n_mat / abs(self.n_mat[0, 1]))
-    #     a = qt.destroy(self.n_res)
-    #     return (qt.tensor(self.H0 / TWO_PI, qt.qeye(self.n_res))
-    #             + qt.tensor(qt.qeye(n_q), self.f_res * a.dag() * a)
-    #             + self.g * qt.tensor(n_op, a + a.dag()))
 
     @staticmethod
     def dressed_frequencies(H):
@@ -416,14 +408,14 @@ class Transmon_Resonator_Dynamics(TransmonQubit):
             vec = step @ vec
         return states
 
-    def measure_t1(self, pulse=None, t_max=None, n_points=60):
+    def measure_t1(self, pulse=None, t_max=None, n_points=60, **kwargs):
         """
         Excite |0, 0 photons> with `pulse` (default XGate(pi)), decay freely
         and fit the transmon P1 = a exp(-t/T1). Includes the Purcell decay
         through the resonator, so compare with t1_expected. `t_max` in ns.
         Returns (t1_fit [ns], t [ns], p1, fit curve on t).
         """
-        pulse = XGate(np.pi, sigma=2.0) if pulse is None else pulse
+        pulse = XGate(np.pi, sigma=2.0, **kwargs) if pulse is None else pulse
         _, traj = self.apply_gate(pulse, psi0=qt.ket2dm(self.ground_state))
         t = np.linspace(0, t_max or 3 * self.t1_expected, n_points)
         states = self.free_evolution(qt.Qobj(traj[-1], dims=self.H0.dims), t)
@@ -432,7 +424,7 @@ class Transmon_Resonator_Dynamics(TransmonQubit):
         popt, _ = curve_fit(model, t, p1, p0=[self.t1_expected, p1[0]])
         return popt[0], t, p1, model(t, *popt)
 
-    def measure_t2(self, pulse=None, t_max=None, detuning=None, n_points=500):
+    def measure_t2(self, pulse=None, t_max=None, detuning=None, n_points=1000, **kwargs):
         """
         Ramsey: pulse - wait t - pulse, with `pulse` (default XGate(pi/2))
         driven `detuning` GHz above f01_dressed (default: 20 fringes over the
@@ -451,7 +443,7 @@ class Transmon_Resonator_Dynamics(TransmonQubit):
         """
         t_max = t_max or 3 * self.t2_expected
         detuning = detuning or 20.0 / t_max
-        pulse = XGate(np.pi / 2) if pulse is None else copy.copy(pulse)
+        pulse = XGate(np.pi / 2, **kwargs) if pulse is None else copy.copy(pulse)
         f_drive = self.f01_dressed + detuning
         pulse.drive_frequency = TWO_PI * f_drive
 
@@ -468,23 +460,34 @@ class Transmon_Resonator_Dynamics(TransmonQubit):
 
         R = (1j * TWO_PI * f_drive * t_pulse[-1] * self.n_total).expm()
         rho1 = R * apply_s(qt.ket2dm(self.ground_state)) * R.dag()
+        # Nyquist needs > 2 samples per fringe; 4 keeps the fit and the drawn curve faithful
+        n_points = max(n_points, int(4 * detuning * t_max))
         t = np.linspace(0, t_max, n_points)
         states = self.free_evolution(rho1, t, f_frame=f_drive)
         p1 = self.populations([apply_s(s).full() for s in states])[:, 1]
-        fit = lambda x, tau, a, b, phi: b + a * np.exp(-x / tau) * np.cos(TWO_PI * detuning * x + phi)
-        popt, _ = curve_fit(fit, t, p1, p0=[t_max / 3, 0.5, 0.5, 0.0])
-        tau, a, b, _ = popt
+        # fringe frequency left free (the Lamb shift / pulse detuning can move it
+        # slightly); start from the FFT peak, phase from a linear least squares
+        spec = np.abs(np.fft.rfft(p1 - p1.mean(), n=8 * len(t)))
+        f0 = np.fft.rfftfreq(8 * len(t), t[1] - t[0])[np.argmax(spec)]
+        basis = np.column_stack([np.cos(TWO_PI * f0 * t), -np.sin(TWO_PI * f0 * t)])
+        c, s = np.linalg.lstsq(basis, p1 - p1.mean(), rcond=None)[0]
+        fit = lambda x, tau, a, b, phi, f: b + a * np.exp(-x / tau) * np.cos(TWO_PI * f * x + phi)
+        popt, _ = curve_fit(fit, t, p1, p0=[t_max / 3, np.hypot(c, s), p1.mean(), np.arctan2(s, c), f0])
+        tau, a, b = popt[:3]
+        # kept for inspection: the FFT the fit starts from, next to the drive
+        freqs = np.fft.rfftfreq(8 * len(t), t[1] - t[0])
+        self.ramsey_fft = {'freqs': freqs, 'spectrum': spec / spec.max(), 'f_peak': f0, 'f_fit': abs(popt[4]),
+                           'detuning': detuning, 'f_drive': f_drive, 'f01_dressed': self.f01_dressed}
         decay = abs(a) * np.exp(-t / tau)
-        return tau, t, p1, fit(t, *popt), (b - decay, b + decay)
+        return abs(tau), t, p1, fit(t, *popt), (b - decay, b + decay)
 
 
 def save_output(name, text=None, dpi=150):
     """
-    Save to DATA_DIR/name: `text` as .txt if given, otherwise the current
-    matplotlib figure as .png (then closed). Returns the path.
+    Save to the timestamped run folder: `text` as .txt if given, otherwise the
+    current matplotlib figure as .png (then closed). Returns the path.
     """
-    os.makedirs(DATA_DIR, exist_ok=True)
-    path = os.path.join(DATA_DIR, name if '.' in name else name + ('.txt' if text is not None else '.png'))
+    path = os.path.join(get_output_dir(), name if '.' in name else name + ('.txt' if text is not None else '.png'))
     if text is None:
         plt.savefig(path, dpi=dpi, bbox_inches='tight')
         plt.close()
