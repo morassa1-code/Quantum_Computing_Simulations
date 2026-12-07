@@ -662,12 +662,17 @@ def fig_noise_eval(run_dir, quick):
         label = 'T1' if name.startswith('t1') else 'Tφ'
         fig = plt.figure(figsize=(13, 5.2 * n_rows))
         gs = fig.add_gridspec(2 * n_rows, 2, height_ratios=[3, 1] * n_rows, hspace=0.45)
+        # same cut as the fit: drop sweet spots, where the true rate is 0 (T = inf) and both
+        # software and theory only hold rounding noise
+        rate_min = 1e-10 * np.nanmax(np.concatenate([d[1] for d in r['data'].values()]))
         for n_i, (var, (pt, rates)) in enumerate(r['data'].items()):
             row, col = divmod(n_i, 2)
             ax = fig.add_subplot(gs[2 * row, col])
             ax_res = fig.add_subplot(gs[2 * row + 1, col], sharex=ax)
+            good = np.isfinite(rates) & (rates > rate_min)
+            pt = {k: v[good] for k, v in pt.items()}
             x = pt[var]
-            t_scq = 1 / np.where(rates > 0, rates, np.nan) / 1e3
+            t_scq = 1 / rates[good] / 1e3
             t_fit = 1 / r['model'](pt, r['fit']) / 1e3
             ax.plot(x, t_scq, 'ko', ms=5, label='software evaluation')
             ax.plot(x, 1 / r['model'](pt, r['default']) / 1e3, 'b--', label='theory, default constants')
