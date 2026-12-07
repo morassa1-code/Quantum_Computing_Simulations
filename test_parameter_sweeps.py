@@ -4,7 +4,7 @@ Full parameter test of the transmon + resonator model in transmon_resonator_time
 Every run writes to test_results/<YYYY-MM-DD_HH-MM>/ :
     01_energy_levels_transmon.png   transmon levels vs flux, EJ, EC, ng
     02_energy_levels_resonator.png  joint (Jaynes-Cummings) levels vs f_res, g, flux
-    03_spectroscopy_vs_flux.png     qubit spectroscopy map and resonator lines vs flux
+    03_spectroscopy_vs_flux.png     resonator lines vs flux (qubit in |0> / |1>)
     04_sweep_<param>.png            f01, theory residuals, chi, T1, T_phi, T2 vs one parameter
     05_map_flux_vs_ec.png           f01, T1, T_phi, T2 over (flux, EC)
     06_theory_vs_calculated_f01.png f01: numerical vs theory, with error vs EJ/EC, g and detuning
@@ -260,36 +260,10 @@ def fig_resonator_levels(run_dir, quick):
 def fig_spectroscopy(run_dir, quick):
     n_pts = 60 if quick else 201
     fluxes = grid('flux', n_pts)
-    n = BASE['n_levels']
-    lines = np.zeros((n_pts, n - 1))      # E_j - E_0
-    weights = np.zeros((n_pts, n - 1))    # |<0|n|j>|^2
-    for i, fl in enumerate(fluxes):
-        t = make_transmon(BASE['ej'], BASE['ec'], ng=BASE['ng'], ncut=BASE['ncut'],
-                          n_levels=n, flux=fl, d=BASE['d'])
-        e = t.eigenvals(n)
-        nm = t.matrixelement_table('n_operator', evals_count=n)
-        lines[i] = e[1:] - e[0]
-        weights[i] = np.abs(nm[0, 1:]) ** 2
-
-    freqs = np.linspace(0, 1.1 * lines.max(), 600)
-    width = 0.03  # GHz, Lorentzian linewidth
-    img = np.zeros((len(freqs), n_pts))
-    for k in range(n - 1):
-        w = weights[:, k] / weights[:, 0].max()
-        img += w[None, :] * width ** 2 / ((freqs[:, None] - lines[None, :, k]) ** 2 + width ** 2)
-
-    fig, axes = plt.subplots(1, 2, figsize=(16, 6.5))
-    ax = axes[0]
-    m = ax.pcolormesh(fluxes, freqs, np.log10(img + 1e-4), shading='auto', cmap='magma')
-    ax.axhline(BASE['f_res'], color='c', ls='--', lw=0.8, label='bare resonator')
-    ax.set(xlabel='flux (Φ0)', ylabel='drive frequency (GHz)',
-           title='qubit spectroscopy vs flux (line weight = |<0|n|j>|²)')
-    ax.legend(loc='upper right')
-    fig.colorbar(m, ax=ax, label='log10 absorption')
 
     # resonator lines from the full JC model: shows the avoided crossing at f01 = f_res
     rec = sweep('flux', fluxes[::2 if not quick else 1])
-    ax = axes[1]
+    fig, ax = plt.subplots(figsize=(8, 6.5))
     ax.plot(rec['flux'], rec['f_res_0'], 'b.-', ms=3, label='resonator, qubit in |0>')
     ax.plot(rec['flux'], rec['f_res_1'], 'r.-', ms=3, label='resonator, qubit in |1>')
     ax.plot(rec['flux'], rec['f01'], 'k--', label='bare f01')
