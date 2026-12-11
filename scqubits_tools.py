@@ -110,7 +110,8 @@ class Transmon_Resonator_Dynamics(TransmonQubit):
 
     # ------------------------------------------------------------------ setup
 
-    def __init__(self, tmon, resonator, g, kappa=None, noise_channels=None, q_cap=None):
+    def __init__(self, tmon, resonator, g, kappa=None, noise_channels=None, q_cap=None,
+                 a_cc=None):
         """
         tmon : scqubits.TunableTransmon (truncated_dim = number of transmon levels).
         resonator : scqubits.Oscillator (E_osc = f_res in GHz, truncated_dim =
@@ -121,8 +122,11 @@ class Transmon_Resonator_Dynamics(TransmonQubit):
             the transmon supports, see tmon.supported_noise_channels()).
         q_cap : fixed dielectric quality factor for t1_capacitive. None keeps the
             scqubits default, 1e6 (6 GHz / f01)^0.7 (Smith et al. 2020).
+        a_cc : 1/f critical-current noise amplitude for tphi_1_over_f_cc. None
+            keeps the scqubits default, 1e-7.
         """
         self.q_cap = q_cap
+        self.a_cc = a_cc
         n = tmon.truncated_dim
         e = tmon.eigenvals(n)
         self.tmon = tmon
@@ -208,8 +212,12 @@ class Transmon_Resonator_Dynamics(TransmonQubit):
         return [c for c in noise_channels if c in supported]
 
     def _noise_options(self, channel):
-        """Keyword arguments for a scqubits noise channel (only Q_cap for t1_capacitive)."""
-        return {'Q_cap': self.q_cap} if channel == 't1_capacitive' and self.q_cap else {}
+        """Keyword arguments for a scqubits noise channel (Q_cap and the critical-current amplitude)."""
+        if channel == 't1_capacitive' and self.q_cap:
+            return {'Q_cap': self.q_cap}
+        if channel == 'tphi_1_over_f_cc' and self.a_cc:
+            return {'A_noise': self.a_cc}
+        return {}
 
     def coherence_times(self):
         """
@@ -221,7 +229,7 @@ class Transmon_Resonator_Dynamics(TransmonQubit):
         tphi_channels = [c for c in self.noise_channels if c.startswith('tphi')]
         t1_channels = [(c, self._noise_options(c)) if self._noise_options(c) else c for c in t1_channels]
         t1 = self.tmon.t1_effective(noise_channels=t1_channels) if t1_channels else np.inf
-        rate_phi = sum(1.0 / getattr(self.tmon, c)() for c in tphi_channels)
+        rate_phi = sum(1.0 / getattr(self.tmon, c)(**self._noise_options(c)) for c in tphi_channels)
         t_phi = 1.0 / rate_phi if rate_phi else np.inf
         return t1, t_phi, 1.0 / (0.5 / t1 + 1.0 / t_phi)
 
@@ -234,7 +242,7 @@ class Transmon_Resonator_Dynamics(TransmonQubit):
             lines.append(f'      {T1_CHANNEL_INFO.get(c, "no description")}')
         for c in (c for c in self.tmon.supported_noise_channels() if c.startswith('tphi')):
             status = 'included' if c in self.noise_channels else 'excluded'
-            lines.append(f'  {c}: T_phi = {getattr(self.tmon, c)() / 1e3:.4g} us ({status})')
+            lines.append(f'  {c}: T_phi = {getattr(self.tmon, c)(**self._noise_options(c)) / 1e3:.4g} us ({status})')
             lines.append(f'      {T_PHI_CHANNEL_INFO.get(c, "no description")}')
         return lines
 
@@ -254,13 +262,18 @@ class Transmon_Resonator_Dynamics(TransmonQubit):
 
     @property
     def n_crit(self):
-        """n_crit = detuning_qr^2 / (4 g^2): the dispersive approximation needs n << n_crit."""
-        return self.tr_detuning ** 2 / (4 * self.g ** 2)
+        """n_crit = detuning_qr^2 / (4 g01^2): the dispersive approximation needs n << n_crit."""
+        return self.tr_detuning ** 2 / (4 * self.g01 ** 2)
+
+    @property
+    def g01(self):
+        """Coupling of the 0<->1 transition to the resonator, g |<0|n|1>| (GHz)."""
+        return self.g * abs(self.tmon_n_mat[0, 1])
 
     def ladder_couplings(self):
         """
         Nearest-neighbour data of the transmon ladder, for j = 0 .. n_levels-2:
-            g_j     = g <j|n|j+1> / |<0|n|1>|        coupling of j <-> j+1 (g_0 = g)
+            g_j     = g |<j|n|j+1>|                  coupling of j <-> j+1 (g_0 = g01)
             detuning_j = (E_{j+1} - E_j) - f_r          detuning of j <-> j+1 from the resonator
             chi_j   = g_j^2 / detuning_j                partial dispersive shift
         All in GHz. For a transmon g_j ~ sqrt(j+1) g, like a harmonic oscillator.
@@ -362,10 +375,10 @@ class Transmon_Resonator_Dynamics(TransmonQubit):
 
     def purcell_t1(self):
         """
-        Purcell-limited T1 (ns): gamma = kappa (g/detuning)^2 (angular units, kappa
-        in GHz as a rate/2pi), valid in the dispersive regime |detuning| >> g.
+        Purcell-limited T1 (ns): gamma = kappa (g01/detuning)^2 (angular units, kappa
+        in GHz as a rate/2pi), valid in the dispersive regime |detuning| >> g01.
         """
-        return 1.0 / (TWO_PI * self.kappa * (self.g / self.tr_detuning) ** 2)
+        return 1.0 / (TWO_PI * self.kappa * (self.g01 / self.tr_detuning) ** 2)
 
     @property
     def t1_expected(self):
@@ -490,6 +503,48 @@ def transmon_params(f01, anharmonicity):
 
     ec = -anharmonicity  # transmon limit: alpha ~ -EC, f01 ~ sqrt(8 EJ EC) - EC
     return tuple(fsolve(mismatch, [(f01 + ec) ** 2 / (8 * ec), ec]))
+
+
+def resonator_params(f01, anharmonicity, f_res, chi, n_levels=4, n_res=12):
+    """
+    The resonator counterpart of transmon_params: bare parameters that make the
+    coupled Transmon_Resonator_Dynamics reproduce the measured (dressed) values.
+
+    f01 : measured qubit frequency, GHz.
+    anharmonicity : measured f12 - f01, GHz (negative).
+    f_res : measured resonator frequency with the qubit in |0>, GHz.
+    chi : dispersive shift (f_res_1 - f_res_0) / 2, GHz. Only its magnitude is
+        used, the sign follows from the detuning.
+
+    Returns (f_res_bare, g, f01_bare) in GHz: f_res_bare goes to make_resonator,
+    g to Transmon_Resonator_Dynamics, and f01_bare (f01 without the Lamb shift)
+    to transmon_params. g multiplies the charge matrix elements (see
+    ladder_couplings), so the 0-1 coupling is g |<0|n|1>|.
+    """
+    def mismatch(x):
+        f01_bare, f_res_bare, g = x
+        tmon = make_transmon(*transmon_params(f01_bare, anharmonicity), n_levels=n_levels)
+        # one noise channel: it does not affect the frequencies, and coherence_times needs one
+        dyn = Transmon_Resonator_Dynamics(tmon, make_resonator(f_res_bare, n_res), g=g,
+                                          noise_channels=['t1_capacitive'])
+        d = dyn.dressed_frequencies(dyn.readout_hamiltonian())
+        return [d['f01'] - f01, d['f_res_0'] - f_res, abs(d['chi']) - abs(chi)]
+
+    # initial guess from the dispersive formula chi = g01^2 alpha / (delta (delta + alpha))
+    delta = f01 - f_res
+    shift = delta * (delta + anharmonicity) / anharmonicity
+    g01 = np.sqrt(abs(chi * shift))
+    tmon = make_transmon(*transmon_params(f01, anharmonicity))
+    n01 = abs(tmon.matrixelement_table('n_operator', evals_count=2)[0, 1])
+    guess = [f01 - g01 ** 2 / delta, f_res + np.copysign(chi, shift), g01 / n01]
+
+    solution = fsolve(mismatch, guess, epsfcn=1e-10)
+    error = np.max(np.abs(mismatch(solution)))
+    if error > 1e-6:  # 1 kHz
+        raise ValueError(f'resonator_params did not converge (off by {error * 1e6:.1f} kHz); '
+                         'check that the values are in the dispersive regime and in GHz')
+    f01_bare, f_res_bare, g = solution
+    return f_res_bare, abs(g), f01_bare
 
 
 def fit_phase(phis, p):
