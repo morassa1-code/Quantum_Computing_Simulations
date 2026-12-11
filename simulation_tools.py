@@ -176,6 +176,14 @@ class DrivePulse:
             self.t_rise = None
             self.t_fall = None
 
+    def unitary(self):
+        """
+        Ideal 2x2 matrix of the gate (no pulse shape, leakage or duration):
+        exp(-i angle/2 [cos(phase) sigma_x + sin(phase) sigma_y]).
+        """
+        axis = np.cos(self.phase) * qt.sigmax() + np.sin(self.phase) * qt.sigmay()
+        return (-0.5j * self.angle * axis).expm().full()
+
     @property
     def envelope_duration(self):
         return 2 * self.n_sigma * self.sigma
@@ -417,6 +425,10 @@ class ZGate:
     def apply_to(self, pulse):
         pulse.phase += self.angle
         return pulse
+
+    def unitary(self):
+        """Ideal 2x2 matrix of the gate: exp(-i angle sigma_z / 2)."""
+        return (-0.5j * self.angle * qt.sigmaz()).expm().full()
 
     def plot_bloch_trajectory(self, psi0=None, n_points=200, save_as=None,
                               save_3d=None, save_gif=None):
