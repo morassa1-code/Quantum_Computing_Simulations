@@ -140,13 +140,7 @@ class Transmon_Resonator_Dynamics(TransmonQubit):
         self.noise_channels = self._select_channels(noise_channels)
         self.t1, self.t_phi, self.t2 = self.coherence_times()
 
-        c_ops = []
-        if np.isfinite(self.t1):
-            c_ops += [np.sqrt(j / self.t1) * qt.basis(n, j - 1) * qt.basis(n, j).dag()
-                      for j in range(1, n)]
-        if np.isfinite(self.t_phi):
-            # dephasing of the 0-1 coherence at rate 1/t_phi
-            c_ops.append(np.sqrt(0.5 / self.t_phi) * qt.Qobj(np.diag([-1, 1] + [0] * (n - 2))))
+        c_ops = self.transmon_c_ops(n, self.t1, self.t_phi)
         super().__init__(omega_q=TWO_PI * self.f01, alpha=TWO_PI * self.anharmonicity,
                          n_levels=n, c_ops=c_ops)
         self.transmon_H0 = self.tmon.hamiltonian()
@@ -204,6 +198,18 @@ class Transmon_Resonator_Dynamics(TransmonQubit):
         return self._diagonals(psi_traj).sum(axis=1)
 
     # -------------------------------------------------------------- coherence
+
+    @staticmethod
+    def transmon_c_ops(n, t1, t_phi):
+        """Lindblad operators of an n-level transmon with decay time t1 and pure dephasing time t_phi (ns)."""
+        c_ops = []
+        if np.isfinite(t1):
+            c_ops += [np.sqrt(j / t1) * qt.basis(n, j - 1) * qt.basis(n, j).dag()
+                      for j in range(1, n)]
+        if np.isfinite(t_phi):
+            # dephasing of the 0-1 coherence at rate 1/t_phi
+            c_ops.append(np.sqrt(0.5 / t_phi) * qt.Qobj(np.diag([-1, 1] + [0] * (n - 2))))
+        return c_ops
 
     def _select_channels(self, noise_channels):
         supported = self.tmon.supported_noise_channels()
@@ -577,23 +583,52 @@ class Coupled_Transmons:
     rotating at the idle qubit frequencies. Frequencies in GHz (J and g are
     divided by 2 pi), times in ns, flux in flux quanta. The pulse edges are
     instantaneous for the coupling and adiabatic for each transmon (its level
-    index is kept). Single-qubit rotations are ideal; no decoherence.
+    index is kept). Single-qubit rotations are ideal and instantaneous.
+
+    The flux pulse is solved with qutip's master equation (mesolve), with T1 and
+    pure dephasing of both transmons from the scqubits noise models (see
+    coherence_times; decoherence=False switches them off).
+
+    `populations` (as in simulation_tools.TransmonQubit) gives the population of
+    every |n_c n_t> along a trajectory from cz_evolution.
     """
 
     COMPUTATIONAL = [(0, 0), (0, 1), (1, 0), (1, 1)]
     CZ_IDEAL = np.diag([1, 1, 1, -1]).astype(complex)
+    SOLVER_OPTIONS = {'nsteps': 100000, 'atol': 1e-10, 'rtol': 1e-8}
+
+    populations = TransmonQubit.populations
 
     # ------------------------------------------------------------------ setup
 
     def __init__(self, f_control=5.787, f_target=5.123, alpha_control=-0.2,
-                 alpha_target=-0.2, j_coupling=0.010, n_levels=4):
+                 alpha_target=-0.2, j_coupling=0.010, n_levels=4, decoherence=True,
+                 f_res_control=7.451, f_res_target=7.116,
+                 chi_control=0.001, chi_target=0.001,          # PLACEHOLDERS
+                 kappa_control=0.001, kappa_target=0.001):     # PLACEHOLDERS
         """
         f_control, f_target : 0-1 frequencies at the idle (sweet-spot) bias, GHz.
         alpha_control, alpha_target : anharmonicities at the idle bias, GHz.
         j_coupling : J/2pi of the |11>-|20> transition in GHz (g = J / r_1).
         n_levels : levels kept per transmon.
+        decoherence : include T1 and dephasing in the master equation.
+        f_res_control, f_res_target : readout resonator frequencies, GHz.
+        chi_control, chi_target : dispersive shifts, GHz (placeholders: replace
+            with the measured values).
+        kappa_control, kappa_target : resonator linewidths, GHz (placeholders).
+            The resonators are not part of the two-qubit Hamiltonian; they only
+            shorten T1 through Purcell decay.
         """
         self.n_levels = n_levels
+        self.decoherence = decoherence
+        # bare resonator and coupling parameters of each qubit, for qubit_noise
+        self.readout = {}
+        for qubit, f01, alpha, f_res, chi, kappa in [
+                ('control', f_control, alpha_control, f_res_control, chi_control, kappa_control),
+                ('target', f_target, alpha_target, f_res_target, chi_target, kappa_target)]:
+            f_res_bare, g_res, f01_bare = resonator_params(f01, alpha, f_res, chi)
+            ej, ec = transmon_params(f01_bare, alpha)
+            self.readout[qubit] = dict(ej=ej, ec=ec, f_res=f_res_bare, g=g_res, kappa=kappa)
         self.ej_control, self.ec_control = transmon_params(f_control, alpha_control)
         self.ej_target, self.ec_target = transmon_params(f_target, alpha_target)
         self.e_target, self.b_target = self._ladder(self.ej_target, self.ec_target)
@@ -603,19 +638,33 @@ class Coupled_Transmons:
         self.f_target = self.e_target[1]
         self.f_control = self.control_levels(0.0)[1]
 
-        # flux of the CZ point: f12 of the control = f01 of the target
+        # ---- 1. the CZ point
+        # The CZ needs |11> and |20> at the same energy, i.e. f12 of the control =
+        # f01 of the target. Flux lowers the control's frequencies, so brentq
+        # searches between 0 and 0.4 flux quanta for the zero of cz_detuning.
         self.cz_flux = brentq(self.cz_detuning, 0.0, 0.4)
+        # J = <20|H|11> = g * r_1, with r_1 of the control taken at that flux
+        # (it sets the gate time, cz_duration = 1 / (2 J)).
         _, b_cz = self._ladder(self.ej_control, self.ec_control, self.cz_flux)
         self.j = self.g * b_cz[1, 2]
 
-        # idle eigenstates, labelled by the bare state they overlap with most
+        # ---- 2. the states of the idle system
+        # The coupling is always on, so the true stationary states at flux = 0 are
+        # not exactly the bare |n_c n_t> but have a small admixture of their
+        # neighbours ("dressed" states). These are what we use as |00>, |01>, ...
+        # Diagonalizing H gives them as the columns of evecs, sorted by energy,
+        # so we still have to find which column is which.
         evals, evecs = np.linalg.eigh(self.hamiltonian(0.0))
-        self.idle_energies, self.idle_states = {}, {}
+        self.idle_energies, self.idle_states = {}, {}  # both keyed by (n_c, n_t)
         for n_c in range(n_levels):
             for n_t in range(n_levels):
-                bare = self._index(n_c, n_t)
+                bare = self._index(n_c, n_t)  # position of the bare |n_c n_t> in the vector
+                # evecs[bare] = how much of |n_c n_t> each eigenvector contains
                 i = int(np.argmax(np.abs(evecs[bare])))
                 self.idle_energies[n_c, n_t] = evals[i]
+                # an eigenvector's overall sign is arbitrary: choose it so that
+                # the |n_c n_t> component is positive, or superpositions of these
+                # states could pick up random minus signs
                 self.idle_states[n_c, n_t] = evecs[:, i] * np.sign(evecs[bare, i].real)
 
     def _ladder(self, ej, ec, flux=0.0):
@@ -658,65 +707,146 @@ class Coupled_Transmons:
         e = self.idle_energies
         return e[1, 1] - e[1, 0] - e[0, 1] + e[0, 0]
 
+    # ------------------------------------------------------------ decoherence
+
+    def qubit_noise(self, qubit, flux=0.0):
+        """
+        'control' or 'target' at `flux` with its readout resonator, as a
+        Transmon_Resonator_Dynamics: gives t1_expected (with Purcell) and t_phi.
+        """
+        p = self.readout[qubit]
+        tmon = make_transmon(ej=p['ej'], ec=p['ec'], flux=flux, n_levels=self.n_levels)
+        return Transmon_Resonator_Dynamics(tmon, make_resonator(p['f_res']), g=p['g'], kappa=p['kappa'])
+
+    def collapse_ops(self, flux=0.0):
+        """Lindblad operators of both transmons with the control at `flux`."""
+        if not self.decoherence:
+            return []
+        n = self.n_levels
+        identity = qt.qeye(n)
+        control, target = (
+            Transmon_Resonator_Dynamics.transmon_c_ops(n, q.t1_expected, q.t_phi)
+            for q in (self.qubit_noise('control', flux), self.qubit_noise('target')))
+        return ([qt.tensor(c, identity) for c in control]
+                + [qt.tensor(identity, c) for c in target])
+
     # --------------------------------------------------------------- dynamics
 
-    def evolve(self, state, flux, times):
-        """State vectors after a square flux pulse to `flux`, one row per duration in `times`."""
-        evals, evecs = np.linalg.eigh(self.hamiltonian(flux))
-        phases = np.exp(-1j * TWO_PI * np.outer(times, evals))
-        return (phases * (evecs.conj().T @ state)) @ evecs.T
+    def _qobj(self, matrix):
+        """numpy operator on both transmons as a two-transmon qutip Qobj."""
+        return qt.Qobj(matrix, dims=[[self.n_levels] * 2] * 2)
+
+    def _rotating_hamiltonian(self, flux):
+        """
+        H in rad/ns in the frame rotating at the target frequency,
+        H - f_target * (total excitation number). The coupling conserves that
+        number, so the frame is exact, and mesolve no longer has to follow the
+        ~5 GHz oscillations.
+        """
+        levels = np.arange(self.n_levels)
+        n_total = np.diag(np.add.outer(levels, levels).ravel())
+        return self._qobj(TWO_PI * (self.hamiltonian(flux) - self.f_target * n_total))
+
+    def evolve(self, rho0, flux, times):
+        """
+        Master-equation evolution during a flux pulse to `flux`: density matrices
+        at `times` (rho0 is the state at times[0]), one per time, in the rotating
+        frame of _rotating_hamiltonian.
+        """
+        result = qt.mesolve(self._rotating_hamiltonian(flux), self._qobj(rho0), times,
+                            c_ops=self.collapse_ops(flux),
+                            options={**self.SOLVER_OPTIONS, 'store_states': True})
+        return np.array([state.full() for state in result.states])
+
+    def cz_evolution(self, flux, times, initial=(1, 1)):
+        """
+        Density matrices over time during the flux pulse, starting in the idle
+        state |n_c n_t> = `initial`, written in the idle-state basis, so that
+        self.populations(traj)[:, self._index(n_c, n_t)] is the population of |n_c n_t>.
+        """
+        psi = self.idle_states[initial]
+        traj = self.evolve(np.outer(psi, psi.conj()), flux, times)
+        # columns ordered like _index
+        basis = np.column_stack([self.idle_states[n_c, n_t] for n_c in range(self.n_levels)
+                                 for n_t in range(self.n_levels)])
+        return basis.conj().T @ traj @ basis
 
     def chevron(self, fluxes, times):
         """P(target = 1) after preparing |11> and pulsing, shape (len(fluxes), len(times))."""
-        readout = np.array([self.idle_states[n_c, 1] for n_c in range(self.n_levels)])
-        return np.array([np.sum(np.abs(self.evolve(self.idle_states[1, 1], flux, times)
-                                       @ readout.conj().T) ** 2, axis=1)
+        target_excited = [self._index(n_c, 1) for n_c in range(self.n_levels)]
+        return np.array([self.populations(self.cz_evolution(flux, times))[:, target_excited].sum(axis=1)
                          for flux in fluxes])
 
     # --------------------------------------------------------------- the gate
+    # With decoherence the gate is no longer a matrix but a map between density
+    # matrices of the computational states. It is stored as an array G, where
+    # G[a, b] is the output for the input |a><b|.
 
-    def flux_pulse_matrix(self, flux, t):
+    def flux_pulse_channel(self, flux, t):
         """
-        4x4 action of the flux pulse on the computational states, in the idle
-        rotating frame. Slightly non-unitary: the missing norm is leakage.
+        The flux pulse as a map G on the computational states, in the idle
+        rotating frame. The Liouvillian is constant during the pulse, so its
+        propagator exp(L t) is exact and works for any input, as in
+        Transmon_Resonator_Dynamics.free_evolution (qt.propagator takes ~40 s
+        per call). Leakage shows up as lost trace.
         """
+        liouvillian = qt.liouvillian(self._rotating_hamiltonian(flux), self.collapse_ops(flux))
+        S = expm(liouvillian.full() * t)
+
+        n_states = len(self.COMPUTATIONAL)
         basis = np.column_stack([self.idle_states[s] for s in self.COMPUTATIONAL])
-        evals, evecs = np.linalg.eigh(self.hamiltonian(flux))
-        U = (evecs * np.exp(-1j * TWO_PI * evals * t)) @ evecs.conj().T
+        # from the solver's frame to the one rotating at each qubit's idle frequency
         e0 = self.idle_energies[0, 0]
         f_c = self.idle_energies[1, 0] - e0
         f_t = self.idle_energies[0, 1] - e0
-        frame = np.array([np.exp(1j * TWO_PI * (e0 + n_c * f_c + n_t * f_t) * t)
+        phase = np.array([np.exp(1j * TWO_PI * t * (n_c * f_c + n_t * f_t - (n_c + n_t) * self.f_target))
                           for n_c, n_t in self.COMPUTATIONAL])
-        return frame[:, None] * (basis.conj().T @ U @ basis)
+        frame = np.outer(phase, phase.conj())
+
+        dim = self.n_levels ** 2
+        G = np.empty((n_states,) * 4, dtype=complex)
+        for a in range(n_states):
+            for b in range(n_states):
+                rho_in = np.outer(basis[:, a], basis[:, b].conj())
+                rho_out = (S @ rho_in.ravel(order='F')).reshape(dim, dim, order='F')
+                G[a, b] = frame * (basis.conj().T @ rho_out @ basis)
+        return G
 
     @staticmethod
-    def local_phases(M):
-        """(control, target) virtual-Z corrections in turns that cancel the single-qubit phases of M."""
-        phi_c = -np.angle(M[2, 2] / M[0, 0]) / TWO_PI
-        phi_t = -np.angle(M[1, 1] / M[0, 0]) / TWO_PI
+    def apply_channel(G, rho):
+        """Output density matrix of the map G for the input rho."""
+        return np.einsum('ab,abij->ij', rho, G)
+
+    @staticmethod
+    def local_phases(G):
+        """(control, target) virtual-Z corrections in turns, from the coherences with |00>."""
+        phi_c = -np.angle(G[2, 0][2, 0]) / TWO_PI
+        phi_t = -np.angle(G[1, 0][1, 0]) / TWO_PI
         return phi_c % 1, phi_t % 1
 
     @staticmethod
-    def conditional_phase(M):
-        """arg M11 - arg M10 - arg M01 + arg M00, in radians (pi for a CZ)."""
-        d = np.diag(M)
-        return np.angle(d[3] * d[0] / (d[2] * d[1])) % TWO_PI
+    def conditional_phase(G):
+        """Phase of |11> beyond the two single-qubit phases, in radians (pi for a CZ)."""
+        return np.angle(G[3, 0][3, 0] / (G[2, 0][2, 0] * G[1, 0][1, 0])) % TWO_PI
 
     def cz_gate(self, flux, t, phases=None):
         """
-        Flux pulse followed by virtual Z on both qubits. phases = (phi_c, phi_t)
-        in turns; None uses the exact corrections from local_phases.
+        Flux pulse followed by virtual Z on both qubits, as a map G. phases =
+        (phi_c, phi_t) in turns; None uses the exact corrections from local_phases.
         """
-        M = self.flux_pulse_matrix(flux, t)
-        phi_c, phi_t = self.local_phases(M) if phases is None else phases
-        z_c, z_t = ZGate(TWO_PI * phi_c), ZGate(TWO_PI * phi_t)
-        return np.kron(z_c.unitary(), z_t.unitary()) @ M
+        G = self.flux_pulse_channel(flux, t)
+        phi_c, phi_t = self.local_phases(G) if phases is None else phases
+        Z = np.kron(ZGate(TWO_PI * phi_c).unitary(), ZGate(TWO_PI * phi_t).unitary())
+        return Z @ G @ Z.conj().T
 
-    def gate_fidelity(self, M):
-        """Average gate fidelity of the (possibly leaky) 4x4 matrix M with the ideal CZ."""
-        overlap = abs(np.trace(self.CZ_IDEAL.conj().T @ M)) ** 2
-        return (np.real(np.trace(M.conj().T @ M)) + overlap) / 20  # d (d + 1), d = 4
+    def gate_fidelity(self, G):
+        """Average gate fidelity of the (possibly leaky) map G with the ideal CZ."""
+        n_states = len(self.COMPUTATIONAL)
+        u = np.diag(self.CZ_IDEAL)
+        overlap = sum(np.conj(u[a]) * u[b] * G[a, b][a, b]
+                      for a in range(n_states) for b in range(n_states))
+        trace = sum(np.trace(G[a, a]) for a in range(n_states))
+        return np.real(overlap + trace) / (n_states * (n_states + 1))
 
     def calibrate_cz(self):
         """(flux, t) that maximize the CZ fidelity, starting from the analytic CZ point."""
@@ -727,7 +857,7 @@ class Coupled_Transmons:
 
         res = minimize(infidelity, [0.0, 0.0], method='Nelder-Mead',
                        options={'initial_simplex': [[0, 0], [5, 0], [0, 3]],
-                                'xatol': 1e-4, 'fatol': 1e-9})
+                                'xatol': 1e-2, 'fatol': 1e-7})
         return flux0 + 1e-4 * res.x[0], t0 + res.x[1]
 
     # ------------------------------------------------------------ experiments
@@ -743,19 +873,116 @@ class Coupled_Transmons:
 
         excited = [2, 3] if qubit == 'control' else [1, 3]
         x90 = XGate(np.pi / 2).unitary()
-        psi = self.flux_pulse_matrix(flux, t) @ on_qubit(x90)[:, 0]
-        return np.array([np.sum(np.abs(on_qubit(x90 @ ZGate(TWO_PI * phi).unitary()) @ psi)[excited] ** 2)
-                         for phi in phis])
+        psi = on_qubit(x90)[:, 0]
+        rho = self.apply_channel(self.flux_pulse_channel(flux, t), np.outer(psi, psi.conj()))
+        p = []
+        for phi in phis:
+            U = on_qubit(x90 @ ZGate(TWO_PI * phi).unitary())
+            p.append(np.real(np.diag(U @ rho @ U.conj().T))[excited].sum())
+        return np.array(p)
 
     def bell_state(self, flux, t, phases=None):
         """
         Y_pi/2 on both qubits - CZ - Y_-pi/2 on the control, which gives
-        |Phi-> = (|00> - |11>)/sqrt(2). Returns the 4 amplitudes (00, 01, 10, 11).
+        |Phi-> = (|00> - |11>)/sqrt(2). Returns the density matrix (basis 00, 01, 10, 11).
         """
         y90 = YGate(np.pi / 2).unitary()
         psi = np.kron(y90, y90)[:, 0]
-        psi = self.cz_gate(flux, t, phases) @ psi
-        return np.kron(YGate(-np.pi / 2).unitary(), np.eye(2)) @ psi
+        rho = self.apply_channel(self.cz_gate(flux, t, phases), np.outer(psi, psi.conj()))
+        U = np.kron(YGate(-np.pi / 2).unitary(), np.eye(2))
+        return U @ rho @ U.conj().T
+
+    # ------------------------------------------------------------------ plots
+    # each one saves a .png to the run folder (see save_output)
+
+    def plot_spectrum(self):
+        """Transition frequencies vs flux, and the |11>-|20> avoided crossing. Returns the path."""
+        fig, (left, right) = plt.subplots(1, 2, figsize=(12, 4.5))
+
+        fluxes = np.linspace(0, 0.26, 150)
+        levels = np.array([self.control_levels(f) for f in fluxes])
+        left.plot(fluxes, levels[:, 1], 'C0', label='control 0-1')
+        left.plot(fluxes, levels[:, 2] - levels[:, 1], 'C0--', label='control 1-2')
+        left.axhline(self.f_target, color='C3', label='target 0-1')
+        left.axhline(self.e_target[2] - self.e_target[1], color='C3', ls='--', label='target 1-2')
+        left.plot(self.cz_flux, self.f_target, '*', color='C1', ms=14, label='CZ point |11>-|20>')
+        left.set(xlabel='flux on control (flux quanta)', ylabel='transition frequency (GHz)')
+        left.legend(fontsize=8)
+
+        detunings, pairs = [], []
+        for flux in np.linspace(self.cz_flux - 0.015, self.cz_flux + 0.015, 150):
+            evals, evecs = np.linalg.eigh(self.hamiltonian(flux))
+            weight = sum(np.abs(evecs[self._index(*s)]) ** 2 for s in [(1, 1), (2, 0)])
+            e11_bare = self.control_levels(flux)[1] + self.f_target
+            detunings.append(self.cz_detuning(flux) * 1e3)
+            pairs.append((np.sort(evals[np.argsort(weight)[-2:]]) - e11_bare) * 1e3)
+        right.plot(detunings, pairs, 'C4')
+        right.set(xlabel='detuning of |20> from |11> (MHz)', ylabel='E - E11 bare (MHz)',
+                  title=f'avoided crossing, gap 2J = {2e3 * self.j:.1f} MHz')
+        fig.tight_layout()
+        return save_output('spectrum')
+
+    def plot_cz_evolution(self, flux, t, initial=(1, 1)):
+        """Populations over time during the CZ pulse, starting in |n_c n_t> = `initial`. Returns the path."""
+        times = np.linspace(0, t, 201)
+        p = self.populations(self.cz_evolution(flux, times, initial))
+        shown = dict.fromkeys([initial, (1, 1), (2, 0)])  # without repeats
+        plt.figure(figsize=(8, 4.5))
+        for n_c, n_t in shown:
+            plt.plot(times, p[:, self._index(n_c, n_t)], label=f'|{n_c}{n_t}>')
+        others = p.sum(axis=1) - sum(p[:, self._index(*s)] for s in shown)
+        plt.plot(times, others, 'k--', label='all other states')
+        plt.xlabel('time during the flux pulse (ns)')
+        plt.ylabel('population')
+        plt.title(f'state evolution during the CZ, starting in |{initial[0]}{initial[1]}>')
+        plt.legend()
+        plt.grid()
+        return save_output('cz_evolution')
+
+    def plot_chevron(self, flux_cz, t_cz):
+        """Chevron around the CZ point, with (flux_cz, t_cz) marked. Returns the path."""
+        fluxes = np.linspace(self.cz_flux - 0.012, self.cz_flux + 0.012, 101)
+        times = np.linspace(0, 110, 221)
+        plt.figure(figsize=(8, 5))
+        plt.pcolormesh(times, fluxes, self.chevron(fluxes, times), shading='auto')
+        plt.colorbar(label='P(target = 1)')
+        plt.plot(t_cz, flux_cz, 'r*', ms=14, label=f'CZ: flux {flux_cz:.4f}, {t_cz:.1f} ns')
+        plt.xlabel('flux pulse duration (ns)')
+        plt.ylabel('flux on control (flux quanta)')
+        plt.title('chevron: |11> <-> |20>')
+        plt.legend()
+        return save_output('chevron')
+
+    def plot_phase_compensation(self, flux, t):
+        """Run both Ramsey sweeps, fit and plot them. Returns (phi_control, phi_target) in turns."""
+        phis = np.linspace(0, 1, 61)
+        phases = []
+        plt.figure(figsize=(8, 4.5))
+        for qubit, color in [('control', 'C0'), ('target', 'C3')]:
+            p = self.phase_compensation(flux, t, qubit, phis)
+            phi, amplitude = fit_phase(phis, p)
+            phases.append(phi)
+            plt.plot(phis, p, color=color, label=f'{qubit}: phi* = {phi:.3f} turns, A = {amplitude:.3f}')
+            plt.axvline(phi, color=color, ls=':')
+        plt.xlabel('virtual Z phase (turns)')
+        plt.ylabel('P(1)')
+        plt.title('phase compensation')
+        plt.legend()
+        save_output('phase_compensation')
+        return tuple(phases)
+
+    def plot_bell(self, flux, t, phases):
+        """Bell-state populations without and with the virtual Z corrections. Returns the path."""
+        x = np.arange(len(self.COMPUTATIONAL))
+        plt.figure(figsize=(7, 4.5))
+        for offset, ph, label in [(-0.2, (0, 0), 'no phase correction'), (0.2, phases, 'with virtual Z')]:
+            plt.bar(x + offset, np.real(np.diag(self.bell_state(flux, t, ph))), width=0.4, label=label)
+        plt.xticks(x, [f'{n_c}{n_t}' for n_c, n_t in self.COMPUTATIONAL])
+        plt.xlabel('|control target>')
+        plt.ylabel('population')
+        plt.title('Bell state')
+        plt.legend()
+        return save_output('bell_state')
 
 
 def save_output(name, text=None, dpi=150):
