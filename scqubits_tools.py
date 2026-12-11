@@ -877,6 +877,108 @@ class Coupled_Transmons:
         U = np.kron(YGate(-np.pi / 2).unitary(), np.eye(2))
         return U @ rho @ U.conj().T
 
+    # ------------------------------------------------------------ spin locking
+
+    def _target_rotation(self, gate):
+        """
+        Ideal single-qubit `gate` on the target as an operator on the two-transmon
+        space: it acts on the idle states |n_c 0>, |n_c 1> for every n_c (so it
+        does not care what the control is doing) and leaves the other levels alone.
+        """
+        n = self.n_levels
+        u = np.eye(n, dtype=complex)
+        u[:2, :2] = gate.unitary()
+        basis = np.column_stack([self.idle_states[n_c, n_t] for n_c in range(n) for n_t in range(n)])
+        return basis @ np.kron(np.eye(n), u) @ basis.conj().T
+
+    def target_frequency(self, spectator=0):
+        """0-1 frequency (GHz) of the target with the control in |spectator> (dressed by the coupling)."""
+        return self.idle_energies[spectator, 1] - self.idle_energies[spectator, 0]
+
+    def spin_lock(self, omega, spectator=0, t_max=None, n_points=None):
+        """
+        Spin locking of the target qubit, with the control idling in |spectator>:
+        Y_pi/2 (puts the target on +x) - lock drive along x for time t - Y_-pi/2.
+        The drive is resonant with the target when the control is in |0>, so with
+        the control in |1> it is detuned by the ZZ shift, which tilts the lock axis.
+
+        The drive is applied in the frame rotating at that frequency (RWA), with
+        Rabi frequency `omega` (GHz, the 0-1 transition: the other levels follow
+        the ladder operator b of the target). Both transmons decay and dephase as
+        in the CZ (collapse_ops). The lock is exact for any t from the Liouvillian
+        propagator, like Transmon_Resonator_Dynamics.free_evolution; the pulses are
+        ideal and instantaneous.
+
+        t_max : ns, default 3 T2 of the target. n_points : default 4 samples per
+        period of the fastest oscillation sqrt(omega^2 + detuning^2).
+        Returns (t [ns], P(target = 1) after the last pulse). A locked state ends
+        at P1 = 0, and decays to 1/2.
+        """
+        n = self.n_levels
+        if t_max is None:
+            if not self.decoherence:
+                raise ValueError('without decoherence there is no natural t_max: pass it')
+            t_max = 3 * self.qubit_noise('target').t2_expected
+        f_drive = self.target_frequency(0)
+        detuning = self.target_frequency(spectator) - f_drive
+        if n_points is None:
+            n_points = max(60, int(4 * np.hypot(omega, detuning) * t_max) + 1)
+        t = np.linspace(0, t_max, n_points)
+
+        levels = np.arange(n)
+        n_total = np.diag(np.add.outer(levels, levels).ravel())
+        lock = np.kron(np.eye(n), self.b_target + self.b_target.T)
+        H = self._qobj(TWO_PI * (self.hamiltonian(0.0) - f_drive * n_total + 0.5 * omega * lock))
+        step = expm(qt.liouvillian(H, self.collapse_ops(0.0)).full() * (t[1] - t[0]))
+
+        # P(target = 1) after the closing pulse: tr(M rho), with M in the idle basis
+        basis = np.column_stack([self.idle_states[n_c, n_t] for n_c in range(n) for n_t in range(n)])
+        target_excited = basis @ np.diag([float(n_t == 1) for _ in range(n) for n_t in range(n)]) @ basis.conj().T
+        close = self._target_rotation(YGate(-np.pi / 2))
+        readout = (close.conj().T @ target_excited @ close).ravel()  # row-major: tr(M rho) = sum M[j, i] rho[i, j]
+
+        psi = self.idle_states[spectator, 0]
+        start = self._target_rotation(YGate(np.pi / 2)) @ psi
+        vec = np.outer(start, start.conj()).ravel(order='F')  # column stacking, as qutip
+        p1 = []
+        for _ in t:
+            p1.append(np.real(readout @ vec))
+            vec = step @ vec
+        return t, np.array(p1)
+
+    def spin_lock_t1rho(self, omega, spectator=0, **kwargs):
+        """
+        Fit P1 = b + a exp(-t/T1rho) cos(2 pi f t + phi) to spin_lock (the cosine
+        is the tilt of the lock axis when the drive is detuned, f = 0 if resonant).
+        Returns (T1rho [ns], t, P1, fit curve on t).
+        """
+        t, p1 = self.spin_lock(omega, spectator, **kwargs)
+        t_max = t[-1]
+        model = lambda x, tau, a, b, phi, f: b + a * np.exp(-x / tau) * np.cos(TWO_PI * f * x + phi)
+
+        # plain exponential first: the decay of a lock axis that is not tilted
+        popt, _ = curve_fit(lambda x, tau, a, b: b + a * np.exp(-x / tau), t, p1,
+                            p0=[t_max / 3, p1[0] - p1[-1], p1[-1]])
+        best = np.array([popt[0], popt[1], popt[2], 0.0, 0.0])
+        rms = np.sqrt(np.mean((model(t, *best) - p1) ** 2))
+
+        # a tilted axis (detuned drive) adds an oscillation: try it, keep it only if it fits clearly better
+        if rms > 1e-3:
+            residual = p1 - model(t, *best)
+            spec = np.abs(np.fft.rfft(residual, n=8 * len(t)))
+            f0 = np.fft.rfftfreq(8 * len(t), t[1] - t[0])[np.argmax(spec)]
+            try:
+                full, _ = curve_fit(model, t, p1, p0=[best[0], best[1], best[2], 0.0, f0])
+                if np.sqrt(np.mean((model(t, *full) - p1) ** 2)) < rms / 2:
+                    best = full
+            except RuntimeError:
+                pass
+        return abs(best[0]), t, p1, model(t, *best)
+
+    def spin_lock_sweep(self, omegas, spectator=0, **kwargs):
+        """T1rho (ns) for each lock Rabi frequency in `omegas` (GHz)."""
+        return np.array([self.spin_lock_t1rho(omega, spectator, **kwargs)[0] for omega in omegas])
+
     # ------------------------------------------------------------------ plots
     # each one saves a .png to the run folder (see save_output)
 
@@ -955,6 +1057,41 @@ class Coupled_Transmons:
         plt.legend()
         save_output('phase_compensation')
         return tuple(phases)
+
+    def plot_spin_lock(self, omega):
+        """Spin-lock decay of the target with the control in |0> and in |1>, with fits. Returns (T1rho_0, T1rho_1) in ns."""
+        fig, axes = plt.subplots(1, 2, figsize=(11, 4.5), sharey=True)
+        times = []
+        for ax, spectator in zip(axes, (0, 1)):
+            tau, t, p1, fit = self.spin_lock_t1rho(omega, spectator)
+            times.append(tau)
+            ax.plot(t / 1e3, p1, label='simulation')
+            ax.plot(t / 1e3, fit, 'k--', lw=0.8, label=f'fit: T1rho = {tau / 1e3:.2f} us')
+            ax.set(xlabel='lock time (us)', title=f'control in |{spectator}>, lock detuned by '
+                   f'{(self.target_frequency(spectator) - self.target_frequency(0)) * 1e3:.3f} MHz')
+            ax.legend()
+        axes[0].set_ylabel('P(target = 1) after the closing pulse')
+        fig.suptitle(f'spin locking of the target, Omega/2pi = {omega * 1e3:.2f} MHz')
+        fig.tight_layout()
+        save_output('spin_lock')
+        return tuple(times)
+
+    def plot_spin_lock_vs_amplitude(self, omegas):
+        """T1rho of the target against the lock Rabi frequency, control in |0> and |1>. Returns the two arrays (ns)."""
+        t1rho = [self.spin_lock_sweep(omegas, spectator) for spectator in (0, 1)]
+        noise = self.qubit_noise('target')
+        plt.figure(figsize=(8, 4.5))
+        for spectator, tau in zip((0, 1), t1rho):
+            plt.plot(np.asarray(omegas) * 1e3, tau / 1e3, 'o-', label=f'control in |{spectator}>')
+        plt.axhline(noise.t2_expected / 1e3, color='k', ls='--', label='T2 of the target (noise models)')
+        plt.xscale('log')
+        plt.xlabel('lock Rabi frequency Omega/2pi (MHz)')
+        plt.ylabel('T1rho (us)')
+        plt.title('spin locking of the target')
+        plt.legend()
+        plt.grid()
+        save_output('spin_lock_vs_amplitude')
+        return tuple(t1rho)
 
     def plot_bell(self, flux, t, phases):
         """Bell-state populations without and with the virtual Z corrections. Returns the path."""
