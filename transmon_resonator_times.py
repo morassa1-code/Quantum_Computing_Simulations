@@ -3,18 +3,46 @@ from scqubits_tools import *
 rise_fall = {'t_rise': 10.0, 't_fall': 10.0}
 
 if __name__ == '__main__':
-    # GHz
-    ej = 30
-    ec = 0.25
-    f_res = 5.0
-    kappa = 0.001
-    g = 0.1
+    # IQCC calibration data, qubit Q6 (GHz)
+    qubit = 'Q6'
+    f01 = 5.091587             # qubit 0-1 frequency
+    anharmonicity = -0.2155    # f12 - f01 (listed as +215.5 MHz, negative for a transmon)
+    f_res = 6.403097           # resonator frequency
+    chi = -0.000275            # dispersive shift
+    kappa = 0.000679           # resonator linewidth
+    # measured times (us), q_cap and a_cc are chosen to match T1 and T2 Ramsey
+    t1_measured = 62.74
+    t2_ramsey_measured = 27.61
+    t2_echo_measured = 62.91
+
     detuning_factor = 0.00002
-    flux = 1.0
+    flux = 0.0                 # f01 and anharmonicity are fitted at flux = 0
+
+    # bare parameters that reproduce the measured values once qubit and resonator are coupled
+    f_res_bare, g, f01_bare = resonator_params(f01, anharmonicity, f_res, chi)
+    ej, ec = transmon_params(f01_bare, anharmonicity)
 
     tmon = make_transmon(ej, ec, flux=flux)
-    resonator = make_resonator(f_res=f_res)
-    dyn = Transmon_Resonator_Dynamics(tmon, resonator=resonator, g=g, kappa=kappa, q_cap=5e6)
+    resonator = make_resonator(f_res=f_res_bare)
+    # pure dephasing from the measured times: 1/T_phi = 1/T2 - 1/(2 T1)
+    t_phi_measured = 1.0 / (1.0 / t2_ramsey_measured - 0.5 / t1_measured)
+
+    # Q_cap that gives the measured T1 together with the Purcell decay
+    # (the capacitive T1 is proportional to Q_cap)
+    purcell_t1 = Transmon_Resonator_Dynamics(tmon, resonator=resonator, g=g, kappa=kappa).purcell_t1()
+    rate_cap = 1.0 / (t1_measured * 1e3) - 1.0 / purcell_t1  # 1/ns
+    if rate_cap <= 0:
+        raise ValueError('the measured T1 is above the Purcell limit, no Q_cap can give it')
+    q_cap = 1e6 / (rate_cap * tmon.t1_capacitive(Q_cap=1e6))
+
+    # critical-current noise amplitude that gives the measured T_phi together with the
+    # flux and charge noise (the dephasing rate is proportional to the amplitude)
+    rate_other = 1.0 / tmon.tphi_1_over_f_flux() + 1.0 / tmon.tphi_1_over_f_ng()
+    rate_cc = 1.0 / (t_phi_measured * 1e3) - rate_other
+    a_cc = 1e-7 * rate_cc * tmon.tphi_1_over_f_cc(A_noise=1e-7)
+
+    dyn = Transmon_Resonator_Dynamics(tmon, resonator=resonator, g=g, kappa=kappa,
+                                      q_cap=q_cap, a_cc=a_cc)
     readout = dyn.readout_summary()
     disp = readout['jc']
 
@@ -58,8 +86,18 @@ if __name__ == '__main__':
     plt.tight_layout()
     fig_path = save_output('scq_dynamics')
 
-    report = '\n'.join([
-        f'Transmon: EJ = {ej} GHz, EC = {ec} GHz (EJ/EC = {ej / ec:.0f})',
+    report ='\n'.join([
+        f'IQCC {qubit}, input: f01 = {f01:.6f} GHz, anharmonicity = {anharmonicity * 1e3:.1f} MHz,',
+        f'  f_res = {f_res:.6f} GHz, |chi| = {abs(chi) * 1e3:.3f} MHz, kappa = {kappa * 1e3:.3f} MHz',
+        '',
+        'Measured vs simulated (us):',
+        f'  T1          measured {t1_measured:7.2f}   simulated {t1_fit / 1e3:7.2f}',
+        f'  T2 Ramsey   measured {t2_ramsey_measured:7.2f}   simulated {t2_fit / 1e3:7.2f}',
+        f'  T_phi       measured {t_phi_measured:7.2f}   noise models {dyn.t_phi / 1e3:7.2f}',
+        f'  T2 echo     measured {t2_echo_measured:7.2f}   (echo is not simulated)',
+        f'  fitted noise constants: Q_cap = {q_cap:.3g}, A_cc = {a_cc:.3g} (scqubits default 1e-7)',
+        '',
+        f'Transmon (bare, fitted): EJ = {ej:.3f} GHz, EC = {ec:.4f} GHz (EJ/EC = {ej / ec:.0f})',
         f'  f01 = {dyn.f01:.4f} GHz, anharmonicity = {dyn.anharmonicity * 1e3:.1f} MHz',
         '',
         'Coherence (scqubits noise models):',
@@ -81,16 +119,18 @@ if __name__ == '__main__':
         'pi pulse final populations |0>,|1>,|2>,...:',
         f'  {np.round(pops[-1], 5)}',
         '',
-        f'Resonator: f_res = {f_res} GHz, g = {g * 1e3:.0f} MHz, kappa = {kappa * 1e3:.1f} MHz',
+        f'Resonator (bare, fitted): f_res = {f_res_bare:.6f} GHz, g = {g * 1e3:.1f} MHz '
+        f'(0-1 coupling {dyn.g01 * 1e3:.1f} MHz), '
+        f'kappa = {kappa * 1e3:.3f} MHz',
         f'  detuning = {dyn.tr_detuning * 1e3:.0f} MHz, dressed f01 = {disp["f01"]:.4f} GHz',
         f'  f_res(|0>) = {disp["f_res_0"]:.5f} GHz, f_res(|1>) = {disp["f_res_1"]:.5f} GHz',
         f'  dispersive shift chi: exact JC = {disp["chi"] * 1e3:.3f} MHz, '
         f'H_disp = {readout["disp"]["chi"] * 1e3:.3f} MHz, '
         f'analytic chi_0 - chi_1/2 = {readout["analytic"]["chi"] * 1e3:.3f} MHz',
-        f'  critical photon number n_crit = Delta^2/(4 g^2) = {readout["n_crit"]:.0f}',
+        f'  critical photon number n_crit = Delta^2/(4 g01^2) = {readout["n_crit"]:.0f}',
         f'  Purcell-limited T1 = {dyn.purcell_t1() / 1e3:.1f} us',
         '      Purcell decay: the qubit is slightly hybridized with the resonator, so it',
-        '      leaks energy out through the resonator\'s output line at kappa (g/delta)^2.',
+        '      leaks energy out through the resonator\'s output line at kappa (g01/delta)^2.',
         '      Not a scqubits noise channel; the simulation gets it from the resonator',
         '      decay sqrt(2 pi kappa) a, see "with Purcell decay" above.',
         ''])
