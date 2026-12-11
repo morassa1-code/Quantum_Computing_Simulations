@@ -77,8 +77,18 @@ def build(**kw):
     return Transmon_Resonator_Dynamics(tmon, res, g=p['g'], kappa=p['kappa'])
 
 
+def squid_c2(flux, d):
+    """cos^2(pi flux) + d^2 sin^2(pi flux): EJ(flux) = EJmax sqrt(squid_c2)."""
+    return np.cos(np.pi * flux) ** 2 + d ** 2 * np.sin(np.pi * flux) ** 2
+
+
 def ej_eff(ej, flux, d):
-    return ej * np.sqrt(np.cos(np.pi * flux) ** 2 + d ** 2 * np.sin(np.pi * flux) ** 2)
+    return ej * np.sqrt(squid_c2(flux, d))
+
+
+def koch_f01(eje, ec):
+    """Transmon 0-1 frequency, Koch et al.: sqrt(8 EJ EC) - EC."""
+    return np.sqrt(8 * eje * ec) - ec
 
 
 def measure(**kw):
@@ -92,7 +102,7 @@ def measure(**kw):
     out = dict(
         f01=f01, alpha=dyn.anharmonicity,
         # theory for the bare qubit: Koch et al. E_01 = sqrt(8 EJ EC) - EC
-        f01_koch=np.sqrt(8 * ej_eff(p['ej'], p['flux'], p['d']) * p['ec']) - p['ec'],
+        f01_koch=koch_f01(ej_eff(p['ej'], p['flux'], p['d']), p['ec']),
         f01_dressed=dyn.f01_dressed,
         # dressed qubit frequency, theory: 2nd-order perturbation and exact one-excitation JC
         # the 0 <-> 1 coupling of the model is g01 = g |<0|n|1>|, not the bare g
@@ -387,7 +397,7 @@ def fig_theory_vs_calc(run_dir, results, quick):
         t = make_transmon(r * ec, ec, ng=0.0, ncut=BASE['ncut'], n_levels=4, flux=0.0, d=0.0)
         e = t.eigenvals(4)
         num.append(e[1] - e[0])
-        koch.append(np.sqrt(8 * r * ec * ec) - ec)
+        koch.append(koch_f01(r * ec, ec))
     num, koch = np.array(num), np.array(koch)
 
     fig, axes = plt.subplots(1, 3, figsize=(18, 5.5))
@@ -470,11 +480,11 @@ T_KELVIN = NOISE_PARAMS['T']
 
 
 def _eje(pt):
-    return pt['ej'] * np.sqrt(np.cos(np.pi * pt['flux']) ** 2 + pt['d'] ** 2 * np.sin(np.pi * pt['flux']) ** 2)
+    return ej_eff(pt['ej'], pt['flux'], pt['d'])
 
 
 def _f01(pt):
-    return np.sqrt(8 * _eje(pt) * pt['ec']) - pt['ec']
+    return koch_f01(_eje(pt), pt['ec'])
 
 
 def _coth(f_ghz):
@@ -496,7 +506,7 @@ def th_flux_bias_line(pt, m):
     # Gamma = |<0|dH/dflux|1>|^2 * 2 (2pi)^2 M^2 omega hbar / Z * coth, with
     # dH/dflux = -pi EJmax d / sqrt(cos^2 + d^2 sin^2) sin(phi) + (cos phi term, no 0-1 element)
     f = _f01(pt)
-    c2 = np.cos(np.pi * pt['flux']) ** 2 + pt['d'] ** 2 * np.sin(np.pi * pt['flux']) ** 2
+    c2 = squid_c2(pt['flux'], pt['d'])
     m01_sq = (np.pi * pt['ej'] * pt['d'] / np.sqrt(c2)) ** 2 * np.sqrt(2 * pt['ec'] / _eje(pt))
     return (m01_sq * 2 * (2 * np.pi) ** 2 * m ** 2 * (2 * np.pi * f) * sc.hbar
             / NOISE_PARAMS['R_0'] * _coth(f) * scq_units.to_standard_units(1) ** 2)
@@ -511,7 +521,7 @@ def th_charge_impedance(pt, z):
 
 def th_tphi_flux(pt, a_flux):
     # Gamma = 2pi A sqrt(2 |ln(w_low t_exp)|) |d f01 / d flux|
-    c2 = np.cos(np.pi * pt['flux']) ** 2 + pt['d'] ** 2 * np.sin(np.pi * pt['flux']) ** 2
+    c2 = squid_c2(pt['flux'], pt['d'])
     dej = np.pi * pt['ej'] * np.cos(np.pi * pt['flux']) * np.sin(np.pi * pt['flux']) * (pt['d'] ** 2 - 1) / np.sqrt(c2)
     df01 = np.sqrt(2 * pt['ec'] / _eje(pt)) * dej  # d/dEJ [sqrt(8 EJ EC)] = sqrt(2 EC / EJ)
     return 2 * np.pi * a_flux * LOG_FACTOR * np.abs(df01)

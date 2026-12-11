@@ -40,14 +40,13 @@ import matplotlib.pyplot as plt
 from scipy.optimize import curve_fit
 from scipy.signal import hilbert
 
-from simulation_tools import get_output_dir
+from simulation_tools import TWO_PI, fft_peak, get_output_dir, sinusoid_amp_phase
 
 # Folder of Ramsey CSVs fitted when no path is given on the command line
 # (e.g. when running this file with the editor's Run button). None = no default.
 DEFAULT_CSV_FOLDER = r"C:\uni\Quantum_Computing_Lab\csv_4_simulation"  # e.g. r'C:\Users\me\Documents\lab\ramsey_csvs'
 
-TWO_PI = 2 * np.pi
-ENVELOPES = {'exp': 1.0, 'gauss': 2.0}
+ENVELOPES ={'exp': 1.0, 'gauss': 2.0}
 _TIME_NAME = re.compile(r'^t($|[\s_(\[])|time|delay|tau|wait|idle', re.I)
 
 
@@ -128,11 +127,8 @@ def ramsey_model(t, A, T2, f, phi, B, n=1.0):
 
 
 def _amp_phase(t, y, f, T2, n):
-    """A, phi for fixed f, T2 by linear least squares: y = A e cos(wt + phi) = c e cos - s e sin."""
-    e = np.exp(-(np.abs(t) / T2) ** n)
-    basis = np.column_stack([e * np.cos(TWO_PI * f * t), -e * np.sin(TWO_PI * f * t)])
-    c, s = np.linalg.lstsq(basis, y, rcond=None)[0]
-    return np.hypot(c, s), np.arctan2(s, c)
+    """A, phi for fixed f, T2 by linear least squares (the exponential or Gaussian envelope is known)."""
+    return sinusoid_amp_phase(t, y, f, np.exp(-(np.abs(t) / T2) ** n))
 
 
 def initial_guess(t, y):
@@ -153,10 +149,7 @@ def initial_guess(t, y):
     tg = np.arange(tu[0], tu[-1] + dt / 2, dt)
     yg = np.interp(tg, tu, yu) - B
     n_fft = 1 << int(np.ceil(np.log2(16 * len(tg))))
-    spec = np.abs(np.fft.rfft(yg, n_fft))
-    freqs = np.fft.rfftfreq(n_fft, dt)
-    search = spec * (freqs >= 1.0 / span)
-    f0 = freqs[np.argmax(search)] if search.any() else 0.0
+    f0, freqs, spec = fft_peak(yg, dt, n_fft, f_min=1.0 / span)
 
     env = np.abs(hilbert(yg))
     k = max(1, int(round(1.0 / (f0 * dt)))) if f0 > 0 else max(1, len(tg) // 20)

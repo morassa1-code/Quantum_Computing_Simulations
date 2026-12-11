@@ -13,6 +13,59 @@ from trimesh.visual.material import PBRMaterial
 DATA_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'data')
 _RUN_DIR = None
 
+TWO_PI = 2 * np.pi
+
+
+# ------------------------------------------------- formulas shared by all the scripts
+
+def rotation(angle, phase=0.0):
+    """Ideal single-qubit gate (2x2 array): rotation by `angle` about cos(phase) x + sin(phase) y."""
+    axis = np.cos(phase) * qt.sigmax() + np.sin(phase) * qt.sigmay()
+    return (-0.5j * angle * axis).expm().full()
+
+
+def t2_theory(t1, t_phi):
+    """1/T2 = 1/(2 T1) + 1/T_phi."""
+    return 1.0 / (0.5 / t1 + 1.0 / t_phi)
+
+
+def transmon_collapse_ops(n, t1, t_phi):
+    """
+    Lindblad operators of an n-level transmon with decay time t1 and pure
+    dephasing time t_phi (any common time unit; np.inf leaves one out): level j
+    decays to j-1 at rate j/t1, and the 0-1 coherence dephases at rate 1/t_phi.
+    """
+    c_ops = []
+    if np.isfinite(t1):
+        c_ops += [np.sqrt(j / t1) * qt.basis(n, j - 1) * qt.basis(n, j).dag()
+                  for j in range(1, n)]
+    if np.isfinite(t_phi):
+        c_ops.append(np.sqrt(0.5 / t_phi) * qt.Qobj(np.diag([-1, 1] + [0] * (n - 2))))
+    return c_ops
+
+
+def fft_peak(y, dt, n_fft=None, f_min=0.0):
+    """
+    Frequency of the strongest FFT peak of y (uniform spacing dt, mean already
+    removed), zero-padded to n_fft points and ignoring frequencies below f_min.
+    Returns (f, freqs, spectrum); f = 0 if nothing is above f_min.
+    """
+    spectrum = np.abs(np.fft.rfft(y, n_fft))
+    freqs = np.fft.rfftfreq(n_fft or len(y), dt)
+    search = spectrum * (freqs >= f_min)
+    return (freqs[np.argmax(search)] if search.any() else 0.0), freqs, spectrum
+
+
+def sinusoid_amp_phase(t, y, f, envelope=1.0):
+    """
+    A and phi of y = A envelope cos(2 pi f t + phi) at fixed f, by linear least
+    squares: y = c envelope cos - s envelope sin, A = hypot(c, s), phi = atan2(s, c).
+    """
+    t = np.asarray(t)
+    basis = np.column_stack([envelope * np.cos(TWO_PI * f * t), -envelope * np.sin(TWO_PI * f * t)])
+    c, s = np.linalg.lstsq(basis, y, rcond=None)[0]
+    return np.hypot(c, s), np.arctan2(s, c)
+
 
 def make_run_dir(root=DATA_DIR):
     """Create and return a new folder root/<YYYY-MM-DD_HH-MM-SS>."""
@@ -181,8 +234,7 @@ class DrivePulse:
         Ideal 2x2 matrix of the gate (no pulse shape, leakage or duration):
         exp(-i angle/2 [cos(phase) sigma_x + sin(phase) sigma_y]).
         """
-        axis = np.cos(self.phase) * qt.sigmax() + np.sin(self.phase) * qt.sigmay()
-        return (-0.5j * self.angle * axis).expm().full()
+        return rotation(self.angle, self.phase)
 
     @property
     def envelope_duration(self):
@@ -377,7 +429,7 @@ class DrivePulse:
         signal_ft = np.fft.fftshift(np.fft.fft(self.total_modulated_signal, n=n_fft))
         # fftfreq gives ordinary frequency f (cycles per time unit); the drive is
         # cos(w_d t) with w_d angular (rad per time unit), so convert: w = 2 pi f
-        freqs = 2 * np.pi * np.fft.fftshift(
+        freqs = TWO_PI * np.fft.fftshift(
             np.fft.fftfreq(n_fft, d=1.0 / self.sample_rate))
         if plot:
             w_d = self.drive_frequency if self.drive_frequency is not None else omega_q
@@ -627,8 +679,7 @@ class TransmonQubit:
         dt = tau[1] - tau[0]
 
         # initial guess: dominant frequency of the population (FFT peak)
-        spectrum = np.abs(np.fft.rfft(pop - pop.mean(), n=n_fft))
-        w0 = 2 * np.pi * np.fft.rfftfreq(n_fft, dt)[np.argmax(spectrum)]
+        w0 = TWO_PI * fft_peak(pop - pop.mean(), dt, n_fft)[0]
 
         def model(t, A, w, B):
             return 0.5 * A * (1 - np.cos(w * t)) + B

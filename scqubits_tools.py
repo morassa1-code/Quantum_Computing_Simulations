@@ -8,13 +8,13 @@ import matplotlib.pyplot as plt
 from scipy.linalg import expm
 from scipy.optimize import brentq, curve_fit, fsolve, minimize
 
-from simulation_tools import TransmonQubit, XGate, YGate, ZGate, get_output_dir
+from simulation_tools import (TWO_PI, TransmonQubit, XGate, YGate, ZGate, fft_peak, get_output_dir,
+                              sinusoid_amp_phase, t2_theory, transmon_collapse_ops)
 
 scq.settings.PROGRESSBAR_DISABLED = False
 scq.settings.T1_DEFAULT_WARNING = False
 scq.set_units('GHz')  # energies/frequencies in GHz, coherence times in ns
 
-TWO_PI = 2 * np.pi
 DATA_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'data')
 
 T1_CHANNEL_INFO = {
@@ -140,7 +140,7 @@ class Transmon_Resonator_Dynamics(TransmonQubit):
         self.noise_channels = self._select_channels(noise_channels)
         self.t1, self.t_phi, self.t2 = self.coherence_times()
 
-        c_ops = self.transmon_c_ops(n, self.t1, self.t_phi)
+        c_ops = transmon_collapse_ops(n, self.t1, self.t_phi)
         super().__init__(omega_q=TWO_PI * self.f01, alpha=TWO_PI * self.anharmonicity,
                          n_levels=n, c_ops=c_ops)
         self.transmon_H0 = self.tmon.hamiltonian()
@@ -199,18 +199,6 @@ class Transmon_Resonator_Dynamics(TransmonQubit):
 
     # -------------------------------------------------------------- coherence
 
-    @staticmethod
-    def transmon_c_ops(n, t1, t_phi):
-        """Lindblad operators of an n-level transmon with decay time t1 and pure dephasing time t_phi (ns)."""
-        c_ops = []
-        if np.isfinite(t1):
-            c_ops += [np.sqrt(j / t1) * qt.basis(n, j - 1) * qt.basis(n, j).dag()
-                      for j in range(1, n)]
-        if np.isfinite(t_phi):
-            # dephasing of the 0-1 coherence at rate 1/t_phi
-            c_ops.append(np.sqrt(0.5 / t_phi) * qt.Qobj(np.diag([-1, 1] + [0] * (n - 2))))
-        return c_ops
-
     def _select_channels(self, noise_channels):
         supported = self.tmon.supported_noise_channels()
         if noise_channels is None:  # scqubits' default: every channel but t1_charge_impedance
@@ -237,7 +225,7 @@ class Transmon_Resonator_Dynamics(TransmonQubit):
         t1 = self.tmon.t1_effective(noise_channels=t1_channels) if t1_channels else np.inf
         rate_phi = sum(1.0 / getattr(self.tmon, c)(**self._noise_options(c)) for c in tphi_channels)
         t_phi = 1.0 / rate_phi if rate_phi else np.inf
-        return t1, t_phi, 1.0 / (0.5 / t1 + 1.0 / t_phi)
+        return t1, t_phi, t2_theory(t1, t_phi)
 
     def noise_channel_report(self):
         """Report lines: T1 of every scqubits T1 channel, its physical cause and whether it is included."""
@@ -395,7 +383,7 @@ class Transmon_Resonator_Dynamics(TransmonQubit):
     @property
     def t2_expected(self):
         """T2 (ns) expected in the simulation: 1/T2 = 1/(2 T1_expected) + 1/T_phi."""
-        return 1.0 / (0.5 / self.t1_expected + 1.0 / self.t_phi)
+        return t2_theory(self.t1_expected, self.t_phi)
 
     # --------------------------------------------------------------- dynamics
 
@@ -486,15 +474,12 @@ class Transmon_Resonator_Dynamics(TransmonQubit):
         p1 = self.populations([apply_s(s).full() for s in states])[:, 1]
         # fringe frequency left free (the Lamb shift / pulse detuning can move it
         # slightly); start from the FFT peak, phase from a linear least squares
-        spec = np.abs(np.fft.rfft(p1 - p1.mean(), n=8 * len(t)))
-        f0 = np.fft.rfftfreq(8 * len(t), t[1] - t[0])[np.argmax(spec)]
-        basis = np.column_stack([np.cos(TWO_PI * f0 * t), -np.sin(TWO_PI * f0 * t)])
-        c, s = np.linalg.lstsq(basis, p1 - p1.mean(), rcond=None)[0]
+        f0, freqs, spec = fft_peak(p1 - p1.mean(), t[1] - t[0], 8 * len(t))
+        amplitude, phase = sinusoid_amp_phase(t, p1 - p1.mean(), f0)
         fit = lambda x, tau, a, b, phi, f: b + a * np.exp(-x / tau) * np.cos(TWO_PI * f * x + phi)
-        popt, _ = curve_fit(fit, t, p1, p0=[t_max / 3, np.hypot(c, s), p1.mean(), np.arctan2(s, c), f0])
+        popt, _ = curve_fit(fit, t, p1, p0=[t_max / 3, amplitude, p1.mean(), phase, f0])
         tau, a, b = popt[:3]
         # kept for inspection: the FFT the fit starts from, next to the drive
-        freqs = np.fft.rfftfreq(8 * len(t), t[1] - t[0])
         self.ramsey_fft = {'freqs': freqs, 'spectrum': spec / spec.max(), 'f_peak': f0, 'f_fit': abs(popt[4]),
                            'detuning': detuning, 'f_drive': f_drive, 'f01_dressed': self.f01_dressed}
         decay = abs(a) * np.exp(-t / tau)
@@ -725,7 +710,7 @@ class Coupled_Transmons:
         n = self.n_levels
         identity = qt.qeye(n)
         control, target = (
-            Transmon_Resonator_Dynamics.transmon_c_ops(n, q.t1_expected, q.t_phi)
+            transmon_collapse_ops(n, q.t1_expected, q.t_phi)
             for q in (self.qubit_noise('control', flux), self.qubit_noise('target')))
         return ([qt.tensor(c, identity) for c in control]
                 + [qt.tensor(identity, c) for c in target])

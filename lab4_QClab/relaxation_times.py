@@ -28,9 +28,8 @@ import qutip as qt
 from scipy.linalg import expm
 from scipy.optimize import curve_fit
 
-from simulation_tools import save_and_show, save_text, get_output_dir
-
-TWO_PI = 2 * np.pi
+from simulation_tools import (TWO_PI, get_output_dir, rotation, save_and_show, save_text, t2_theory,
+                              transmon_collapse_ops)
 
 # the report's example values (us)
 T1 = 50.0
@@ -45,28 +44,14 @@ RHO_G = (G * G.dag()).full()
 
 # ------------------------------------------------------------------ two-level model
 
-def t2_theory(t1, t_phi):
-    """1/T2 = 1/(2 T1) + 1/T_phi (Eq. 4)."""
-    return 1.0 / (0.5 / t1 + 1.0 / t_phi)
-
-
 def collapse_ops(t1=T1, t_phi=T_PHI):
     """
-    L1 = sqrt(1/T1) sigma^- (Eq. 2) and L_phi = sqrt(1/(2 T_phi)) sigma_z (Eq. 3).
-    np.inf for either time leaves that operator out. L_phi damps rho_eg at
+    L1 = sqrt(1/T1) sigma^- (Eq. 2) and L_phi = sqrt(1/(2 T_phi)) sigma_z (Eq. 3):
+    the two-level case of simulation_tools.transmon_collapse_ops (T2 is t2_theory,
+    Eq. 4). np.inf for either time leaves that operator out. L_phi damps rho_eg at
     2 * 1/(2 T_phi) = 1/T_phi, since sigma_z rho sigma_z flips the sign of rho_eg.
     """
-    c_ops = []
-    if np.isfinite(t1):
-        c_ops.append(np.sqrt(1.0 / t1) * SM)
-    if np.isfinite(t_phi):
-        c_ops.append(np.sqrt(0.5 / t_phi) * SZ)
-    return c_ops
-
-
-def rotation(angle, phase=0.0):
-    """Ideal pulse (2x2 array): rotation by `angle` about cos(phase) x + sin(phase) y."""
-    return (-0.5j * angle * (np.cos(phase) * SX + np.sin(phase) * SY)).expm().full()
+    return transmon_collapse_ops(2, t1, t_phi)
 
 
 def _apply(U, rho):
