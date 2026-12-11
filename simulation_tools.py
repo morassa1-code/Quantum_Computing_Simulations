@@ -165,10 +165,10 @@ class DrivePulse:
         self.sample_rate = sample_rate
         self.drive_frequency = drive_frequency  # resonant with the qubit if None
         self.drag_coeff = drag_coeff
-        self.total_modulated_signal = None  # set by generate_drive_signal(): Omega(t)*cos(w_d t + phase)
+        self.total_modulated_signal = None  # set by generate_drive_signal(): Omega(t)*cos(w_d t - phase)
         self.deriviate_modulated_signal = None  # envelope derivative used for DRAG
         self.complex_envelope = None  # set by generate_drive_signal(): Omega_x - i*Omega_y, used by the RWA
-        self.drive_phase = None  # set by generate_drive_signal(): w_d*t + phase
+        self.drive_phase = None  # set by generate_drive_signal(): w_d*t - phase
         if 't_rise' in kwargs and 't_fall' in kwargs:
             self.t_rise = kwargs['t_rise']
             self.t_fall = kwargs['t_fall']
@@ -228,7 +228,7 @@ class DrivePulse:
 
     def generate_drive_signal(self, omega_q, t0=0.0, alpha=None, use_envelope=True, rwa=False):
         """
-        Lab-frame signal Omega(t)*cos(w_d t + phase) to add to (a + a_dag).
+        Lab-frame signal Omega(t)*cos(w_d t - phase) to add to (a + a_dag).
         If drag_coeff != 0, the DRAG quadrature is added too, which needs the
         qubit anharmonicity alpha.
         """
@@ -236,7 +236,7 @@ class DrivePulse:
             raise ValueError("DRAG needs the qubit anharmonicity: pass alpha")
         t = self.time_array(t0)
         w_d = self.drive_frequency if self.drive_frequency is not None else omega_q
-        theta = w_d * t + self.phase
+        theta = w_d * t - self.phase  # minus: the rotation axis is then cos(phase) x + sin(phase) y
         if use_envelope:
             env = self.envelope(t, t0)
             signal = env * np.cos(theta)
@@ -423,7 +423,7 @@ class ZGate:
         self.envelope_duration = 0.0
 
     def apply_to(self, pulse):
-        pulse.phase += self.angle
+        pulse.phase -= self.angle  # Rz then pulse(phase) = pulse(phase - angle) then Rz
         return pulse
 
     def unitary(self):
@@ -435,7 +435,7 @@ class ZGate:
         """
         Plot the virtual Z gate on the Bloch sphere. There is no pulse and
         no duration: the gate is a frame change by `angle` about Z (the
-        phase added to later X/Y pulses in apply_to), so the trajectory is
+        phase subtracted from later X/Y pulses in apply_to), so the trajectory is
         the rotation exp(-i*angle*sigma_z/2), obtained by evolving psi0
         under H = sigma_z/2 for a "time" equal to the angle.
 
@@ -533,7 +533,7 @@ class TransmonQubit:
 
     def driven_hamiltonian(self, pulse, t0=0.0, rwa=False, H0=None, drive_op=None):
         """
-        Lab-frame Hamiltonian H0 + Omega(t)*cos(w_d t+phase)*drive_op for
+        Lab-frame Hamiltonian H0 + Omega(t)*cos(w_d t-phase)*drive_op for
         `pulse` (qutip list format) and the pulse's time grid. H0 and
         drive_op default to this qubit's own, so a Hamiltonian built
         elsewhere can be passed in. The pulse's resonance and DRAG still use
@@ -563,7 +563,7 @@ class TransmonQubit:
                    c_ops=None):
         """
         Propagate a state through a drive pulse on the full lab-frame
-        Hamiltonian H0 + Omega(t)*cos(w_d t+phase)*drive_op (see
+        Hamiltonian H0 + Omega(t)*cos(w_d t-phase)*drive_op (see
         driven_hamiltonian) - no RWA unless rwa=True, no 2-level truncation,
         so leakage out of the qubit subspace (into |2>, etc.) shows up
         naturally. The drive is passed to qutip as an array sampled on the
