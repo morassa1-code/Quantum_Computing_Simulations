@@ -28,12 +28,16 @@ import qutip as qt
 from scipy.linalg import expm
 from scipy.optimize import curve_fit
 
+import os
+import sys
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))  # repo root
+
 from simulation_tools import (TWO_PI, get_output_dir, rotation, save_and_show, save_text, t2_theory,
                               transmon_collapse_ops)
 
 # the report's example values (us)
-T1 = 50.0
-T_PHI = 80.0
+T1 = 89.3
+T_PHI = 93.56
 
 G, E = qt.basis(2, 0), qt.basis(2, 1)
 SM = qt.destroy(2)  # |g><e|

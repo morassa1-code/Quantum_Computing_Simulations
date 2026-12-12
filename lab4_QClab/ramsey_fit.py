@@ -19,7 +19,8 @@ every file (ramsey_fits.csv) and a text summary (ramsey_fits.txt) go next to the
     python ramsey_fit.py path/to/folder                 # every .csv in the folder
     python ramsey_fit.py a.csv b.csv --envelope best    # fit both envelopes, keep the lower RMSE
     python ramsey_fit.py folder --t-col delay --y-col 2 # choose columns by name or index
-    python ramsey_fit.py --demo                         # make synthetic good / bad files, fit them
+    python ramsey_fit.py a.csv --compare --t2-echo 120  # report Q4.2: exp vs gauss envelope, one plot
+    python ramsey_fit.py --demo                      # make synthetic good / bad files, fit them
 
 The time column is the one whose name looks like t / time / tau / delay / wait (else
 the first numeric column); the signal is the next numeric column, or, when there are
@@ -40,11 +41,14 @@ import matplotlib.pyplot as plt
 from scipy.optimize import curve_fit
 from scipy.signal import hilbert
 
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))  # repo root
+
 from simulation_tools import TWO_PI, fft_peak, get_output_dir, sinusoid_amp_phase
 
 # Folder of Ramsey CSVs fitted when no path is given on the command line
 # (e.g. when running this file with the editor's Run button). None = no default.
-DEFAULT_CSV_FOLDER = r"C:\uni\Quantum_Computing_Lab\csv_4_simulation"  # e.g. r'C:\Users\me\Documents\lab\ramsey_csvs'
+DEFAULT_T2_ECHO = None  # measured T2echo (us) for the T2echo/T2* ratio in the comparison, e.g. 120.0
+DEFAULT_CSV_FOLDER = r"C:\uni\Quantum_Computing_Lab2\iqcc-workspace\lab4"  # e.g. r'C:\Users\me\Documents\lab\ramsey_csvs'
 
 ENVELOPES ={'exp': 1.0, 'gauss': 2.0}
 _TIME_NAME = re.compile(r'^t($|[\s_(\[])|time|delay|tau|wait|idle', re.I)
@@ -335,6 +339,62 @@ def write_summary(results, out_dir):
     return text
 
 
+def compare_envelopes(t, y, name='ramsey', info=None, out_dir=None, t2_echo=None, show=False):
+    """
+    Report Q4.2: fit the data with the exponential (n = 1, white-noise dephasing) and
+    the Gaussian (n = 2, quasi-static detuning) envelope, and draw one plot with the
+    data and both fit curves. Returns (text lines, {'exp': fit, 'gauss': fit}).
+    The fit with the lower RMSE is preferred; if the two RMSEs differ by < 5 % the
+    data cannot tell them apart. t2_echo (same units as t) adds the T2echo / T2* ratio.
+    """
+    fits = {e: fit_ramsey(t, y, e) for e in ENVELOPES}
+    ok = [e for e in fits if fits[e]['ok']]
+    if not ok:
+        return [f'{name}: no envelope fit converged'], fits
+    best = min(ok, key=lambda e: fits[e]['rmse'])
+    rmse = {e: fits[e]['rmse'] for e in ok}
+    close = len(ok) == 2 and abs(rmse['exp'] - rmse['gauss']) < 0.05 * min(rmse.values())
+
+    fig, (ax, ax_r) = plt.subplots(2, 1, figsize=(12, 7), sharex=True, gridspec_kw=dict(height_ratios=[3, 1]))
+    ax.plot(t, y, 'o', ms=3, color='gray', label='data')
+    tt = np.linspace(np.min(t), np.max(t), 3000)
+    style = {'exp': ('tab:red', r'exponential $e^{-t/T}$'), 'gauss': ('tab:blue', r'Gaussian $e^{-(t/T)^2}$')}
+    for e in ok:
+        A, T2, f, phi, B = fits[e]['params']
+        col, lab = style[e]
+        ax.plot(tt, ramsey_model(tt, *fits[e]['params'], n=fits[e]['n']), color=col, lw=1.2,
+                label=f'{lab}: T = {T2:.1f} ± {fits[e]["errors"][1]:.1g}, RMSE = {rmse[e]:.4g}')
+        ax_r.plot(t, fits[e]['residuals'], '.', ms=3, color=col, label=e)
+    ax_r.axhline(0, color='k', lw=0.8)
+    tname = (info or {}).get('t_name', 'time')
+    ax.set(ylabel=(info or {}).get('y_name', 'signal'),
+           title=f'{name}: envelope shape, preferred: {best}' + (' (RMSEs within 5 %: not distinguishable)' if close else ''))
+    ax_r.set(xlabel=tname, ylabel='residual')
+    ax.legend(fontsize=8)
+    ax.grid(alpha=0.3)
+    ax_r.grid(alpha=0.3)
+    ax_r.legend(fontsize=8, ncol=2)
+    if out_dir:
+        fig.savefig(os.path.join(out_dir, f'{name}_envelopes.png'), dpi=150, bbox_inches='tight')
+    if show:
+        plt.show()
+    plt.close(fig)
+
+    lines = [f'{name} - envelope comparison (N = {fits[ok[0]]["N"]}):']
+    for e in ok:
+        T2, dT2 = fits[e]['params'][1], fits[e]['errors'][1]
+        lines.append(f'  {e:6s} T = {T2:.4g} ± {dT2:.2g}, df = {fits[e]["params"][2]:.5g}, '
+                     f'SSR = {fits[e]["ssr"]:.4g}, RMSE = {rmse[e]:.5g}')
+    lines.append(f'  preferred: {best}' + (' (RMSE difference < 5 %: the data cannot tell them apart)' if close else
+                 f' (RMSE ratio exp/gauss = {rmse["exp"] / rmse["gauss"]:.3f})' if len(ok) == 2 else ''))
+    lines.append('  exp -> Markovian / white-noise dephasing; gauss -> quasi-static (slow, 1/f-like) frequency noise')
+    if t2_echo:
+        T2s = fits[best]['params'][1]
+        lines.append(f'  T2echo / T2* = {t2_echo:.4g} / {T2s:.4g} = {t2_echo / T2s:.2f} '
+                     '(a large ratio means slow noise that the echo refocuses, so a Gaussian envelope is expected)')
+    return lines, fits
+
+
 # ---------------------------------------------------------------------- demo data
 
 # synthetic measurements: T1 = 50 us, T_phi = 80 us, quasi-static detuning noise of
@@ -378,6 +438,10 @@ def main():
     ap.add_argument('--envelope', choices=['exp', 'gauss', 'best'], default='exp')
     ap.add_argument('--t-col', help='time column (name or index)')
     ap.add_argument('--y-col', help='signal column (name or index)')
+    ap.add_argument('--compare', action=argparse.BooleanOptionalAction, default=True,
+                    help='report Q4.2: fit exp AND gauss envelopes, one plot with both, RMSE of each '
+                         '(default on; --no-compare to skip)')
+    ap.add_argument('--t2-echo', type=float, help='measured T2echo (same units as the time column), for the ratio in --compare')
     ap.add_argument('--out', help='output folder (default data/<date_time>)')
     ap.add_argument('--demo', action='store_true', help='make synthetic good and bad files and fit them')
     args = ap.parse_args()
@@ -399,10 +463,14 @@ def main():
                  'or use --demo')
 
     results = []
+    cmp_lines = []
     for path in files:
         name = os.path.splitext(os.path.basename(path))[0]
         try:
             t, y, info = load_csv(path, args.t_col, args.y_col)
+            if args.compare:
+                lines, _ = compare_envelopes(t, y, name, info, out_dir, args.t2_echo or DEFAULT_T2_ECHO)
+                cmp_lines += lines + ['']
             r = fit_ramsey(t, y, args.envelope)
         except Exception as e:
             print(f'{name}: skipped ({type(e).__name__}: {e})')
@@ -410,6 +478,11 @@ def main():
         diag = diagnose(r)
         plot_fit(name, r, info, diag, out_dir)
         results.append((name, r, diag))
+    if cmp_lines:
+        text = '\n'.join(cmp_lines)
+        print(text)
+        with open(os.path.join(out_dir, 'envelope_comparison.txt'), 'w', encoding='utf-8') as f:
+            f.write(text + '\n')
     print(write_summary(results, out_dir))
     print('\nfigures and tables in', out_dir)
 
