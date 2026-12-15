@@ -49,3 +49,7 @@ if __name__ == '__main__':
     system.plot_chevron(flux_cz, t_cz)
     path = system.plot_bell(flux_cz, t_cz, phases)
     print('figures saved next to', path)
+
+    # the spin-locking experiments of Sivan & Kfir on the same pair and CZ (spin_locking.py)
+    from spin_locking import run as run_spin_locking
+    run_spin_locking(system, flux_cz, t_cz)

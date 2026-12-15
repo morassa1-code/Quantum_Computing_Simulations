@@ -248,15 +248,16 @@ $f_q + \chi$ ($n = 0$) with a further $2\chi$ per photon. Valid for $n \ll n_{\r
 = \Delta^2/4g^2$.
 \paragraph{Multilevel transmon (as implemented).}
 \texttt{Transmon\_Resonator\_Dynamics}: the transmon (all $N$ levels, \texttt{n\_levels}) coupled
-to a resonator (\texttt{scqubits.Oscillator}, $f_r$ = \texttt{f\_res}, $N_r$ photon levels) with
-coupling $g$ of the $0\leftrightarrow1$ transition. The joint space is
+to a resonator (\texttt{scqubits.Oscillator}, $f_r$ = \texttt{f\_res}, $N_r$ photon levels). The
+coupling constant $g$ multiplies the transmon's charge matrix elements, so the
+$0\leftrightarrow1$ transition couples with $g_{01} = g\,|n_{01}|$ (\texttt{g01}). The joint space is
 $\mathcal{H}_q \otimes \mathcal{H}_r$, basis $\ket{j}\otimes\ket{n} = \ket{j,n}$, and
 \begin{equation}
   \Delta_j = (E_{j+1} - E_j) - f_r, \qquad
-  g_j = g\,\frac{|n_{j,j+1}|}{|n_{01}|}, \qquad
+  g_j = g\,|n_{j,j+1}|, \qquad
   \chi_j = \frac{g_j^2}{\Delta_j}, \qquad j = 0,\dots,N-2
 \end{equation}
-(\texttt{ladder\_couplings}; $g_0 = g$, $\Delta_0 = f_{01} - f_r$, $g_j \approx \sqrt{j+1}\,g$).
+(\texttt{ladder\_couplings}; $g_0 = g_{01}$, $\Delta_0 = f_{01} - f_r$, $g_j \approx \sqrt{j+1}\,g_{01}$).
 Generalized Jaynes--Cummings Hamiltonian (\texttt{readout\_hamiltonian()}, rotating-wave
 approximation, $E_j$ measured from $E_0$):
 \begin{equation}
@@ -281,15 +282,15 @@ readout frequencies and the dispersive shift (\texttt{f\_res\_0}, \texttt{f\_res
   f_r^{(0)} = f_r - \chi_0, \qquad f_r^{(1)} = f_r + \chi_0 - \chi_1, \qquad
   \chi = \frac{f_r^{(1)} - f_r^{(0)}}{2} = \chi_0 - \frac{\chi_1}{2}
 \end{equation}
-With $g_1 = \sqrt2\,g$ this is Koch et al.'s result
+With $g_1 \approx \sqrt2\,g_{01}$ this is Koch et al.'s result
 \begin{equation}
-  \chi = \frac{g^2\,\alpha}{\Delta\,(\Delta + \alpha)}
-  \;\xrightarrow{\;|\Delta| \gg |\alpha|\;}\; \frac{g^2}{\Delta}, \qquad \Delta = f_{01} - f_r
+  \chi = \frac{g_{01}^2\,\alpha}{\Delta\,(\Delta + \alpha)}
+  \;\xrightarrow{\;|\Delta| \gg |\alpha|\;}\; \frac{g_{01}^2}{\Delta}, \qquad \Delta = f_{01} - f_r
 \end{equation}
-so the two-level $g^2/\Delta$ is reliable only for $|\Delta|\gg|\alpha|$. The dispersive
+so the two-level $g_{01}^2/\Delta$ is reliable only for $|\Delta|\gg|\alpha|$. The dispersive
 approximation needs $n \ll n_{\rm crit}$ (\texttt{n\_crit}):
 \begin{equation}
-  n_{\rm crit} = \frac{\Delta^2}{4g^2}
+  n_{\rm crit} = \frac{\Delta^2}{4g_{01}^2}
 \end{equation}
 \paragraph{Numerical check (\texttt{dressed\_frequencies}).}
 Diagonalize a transmon $\otimes$ resonator Hamiltonian and label each eigenvalue $E_{jk}$ by the
@@ -303,10 +304,10 @@ bare state $\ket{j,k}$ with which its eigenvector has the largest overlap:
 \texttt{readout\_summary()} returns this for $H_{\rm JC}$ and for $H_{\rm disp}$, next to the
 analytic $\chi_0 - \chi_1/2$ and $n_{\rm crit}$. The pulses are tuned to $f_{01}^{\rm dressed}$
 (bare $f_{01}$ plus the Lamb shift).
-\paragraph{Purcell limit} (dispersive regime $|\Delta| \gg g$, \texttt{purcell\_t1}):
+\paragraph{Purcell limit} (dispersive regime $|\Delta| \gg g_{01}$, \texttt{purcell\_t1}):
 \begin{equation}
-  \gamma_{\rm Purcell} = \kappa\left(\frac{g}{\Delta}\right)^{2}, \qquad
-  T_1^{\rm Purcell} = \frac{1}{2\pi\,\kappa\,(g/\Delta)^2}
+  \gamma_{\rm Purcell} = \kappa\left(\frac{g_{01}}{\Delta}\right)^{2}, \qquad
+  T_1^{\rm Purcell} = \frac{1}{2\pi\,\kappa\,(g_{01}/\Delta)^2}
 \end{equation}
 with $\kappa$ in GHz (the $2\pi$ converts it to an angular rate in rad/ns). It is not one of the
 scqubits noise channels. The simulation obtains it from the resonator decay below, and the
@@ -504,152 +505,492 @@ terms), so $\mathcal{S}$ is reused for every wait $t$. Fit:
   b \mp |a|\,e^{-t/T_2} \ \text{(decay envelope)}
 \end{align}
 
+%------------------------------------------------------------------
+\section*{Bare parameters from measured values}
+\texttt{transmon\_params}: $(E_{J,\max}, E_C)$ of \texttt{make\_transmon} ($\phi_{\rm ext} = 0$,
+$d = 0$) that reproduce a given $f_{01}$ and $\alpha$, by \texttt{fsolve} on the scqubits spectrum,
+\begin{equation}
+  E_1 - E_0 = f_{01}, \qquad (E_2 - E_1) - (E_1 - E_0) = \alpha,
+  \qquad \text{starting from } E_C = -\alpha,\ \ E_{J,\max} = \frac{(f_{01} + E_C)^2}{8E_C}
+\end{equation}
+(the transmon limit $f_{01}\approx\sqrt{8E_JE_C} - E_C$, $\alpha\approx -E_C$).
+\texttt{resonator\_params}: the bare $(f_{01}^{\rm bare}, f_r^{\rm bare}, g)$ for which the dressed
+frequencies of \texttt{Transmon\_Resonator\_Dynamics} (\texttt{dressed\_frequencies} of $H_{\rm JC}$) equal
+the measured $f_{01}$, $f_r^{(0)}$ and $|\chi|$:
+\begin{equation}
+  f_{01}^{\rm dressed} = f_{01}, \qquad f_r^{(0)} = f_r^{\rm meas}, \qquad |\chi| = |\chi^{\rm meas}|
+\end{equation}
+solved with \texttt{fsolve} (converged if every mismatch is below $1$~kHz), from the guess of the
+dispersive formulas, with $\Delta = f_{01} - f_r^{\rm meas}$:
+\begin{equation}
+  g_{01}^2 = \left|\chi\,\frac{\Delta(\Delta + \alpha)}{\alpha}\right|, \qquad
+  f_{01}^{\rm bare} = f_{01} - \frac{g_{01}^2}{\Delta}, \qquad
+  f_r^{\rm bare} = f_r^{\rm meas} + |\chi|\,\mathrm{sgn}\!\left[\frac{\Delta(\Delta+\alpha)}{\alpha}\right], \qquad
+  g = \frac{g_{01}}{|n_{01}|}
+\end{equation}
+
 %==================================================================
-\part*{Two coupled transmons (\texttt{two\_transmon\_tools.py})}
-\noindent Same units as the previous part (GHz, rad/ns, ns). Transmon $k = 1,2$ has $d_k$ levels
-(\texttt{truncated\_dim} $\ge 3$), energies $E^{(k)}_j$ measured from $E^{(k)}_0$, and normalized
-charge operator $\nq_k = \hat n_k/|n^{(k)}_{01}|$ in its own eigenbasis. Anharmonicity
-$\alpha_k = E^{(k)}_2 - 2E^{(k)}_1$, bare frequency $f_k = E^{(k)}_1$. The joint space is
-$\mathcal{H}_1\otimes\mathcal{H}_2$, bare states $\ket{j,k} = \ket{j}_1\otimes\ket{k}_2$.
+\part*{Two coupled transmons (\texttt{scqubits\_tools.Coupled\_Transmons})}
+\noindent Same units as the previous part (GHz, rad/ns, ns), flux $\phi$ in flux quanta. Two
+\texttt{TunableTransmon}s, $N$ levels each (\texttt{n\_levels}): the \emph{control} $c$, flux-pulsed for
+the CZ, and the \emph{target} $t$, which stays at its sweet spot. States
+$\ket{n_c n_t} = \ket{n_c}_c\otimes\ket{n_t}_t$, control first, at index $n_c N + n_t$ (\texttt{\_index}).
+
+%------------------------------------------------------------------
+\section*{Parameters}
+Each transmon is built from its idle $f_{01}$ and $\alpha$ with \texttt{transmon\_params}
+(symmetric SQUID, $d = 0$, so $E_J(\phi) = E_{J,\max}|\cos\pi\phi|$). For the noise, each qubit also gets
+a readout resonator: \texttt{resonator\_params} gives its bare transmon and resonator parameters
+from $(f_{01}, \alpha, f_r, \chi)$, and $\kappa$ is given directly. The resonators are not part of the
+two-qubit Hamiltonian; they only shorten $T_1$ through Purcell decay.
 
 %------------------------------------------------------------------
 \section*{Hamiltonian}
-Capacitive coupling through the charges of the two islands (\texttt{hamiltonian}), with
-$H^{(k)} = \sum_j E^{(k)}_j\ket{j}\!\bra{j}$ and $\hat N_k = \sum_j j\ket{j}\!\bra{j}$ on transmon $k$:
+Ladder of one transmon at flux $\phi$ (\texttt{\_ladder}): energies above the ground state and a
+lowering operator normalized on its $0$--$1$ element,
 \begin{equation}
-  \frac{H}{h} = H^{(1)}\otimes\id_2 + \id_1\otimes H^{(2)}
-     + g\,\nq_1\otimes\nq_2 + \delta_2(t)\,\id_1\otimes\hat N_2
+  E^{(q)}_j(\phi) = E_j - E_0, \qquad
+  b_q = \sum_{j=0}^{N-2} r^{(q)}_j \ket{j}\!\bra{j+1}, \qquad
+  r^{(q)}_j = \frac{|n_{j,j+1}|}{|n_{01}|} \approx \sqrt{j+1}
 \end{equation}
-Dividing each $\hat n$ by its $0$--$1$ element makes $g$ the coupling of the
-$\ket{1,0}\leftrightarrow\ket{0,1}$ exchange; higher levels couple with their true relative
-matrix elements ($\braket{1|\hat n|2}\approx\sqrt2\braket{0|\hat n|1}$, so $\ket{1,1}\leftrightarrow
-\ket{0,2},\ket{2,0}$ couple with $\sqrt2\,g$) and the counter-rotating terms
-($\ket{0,0}\leftrightarrow\ket{1,1}$) are kept. Dynamics use $H_0 = 2\pi H_{\rm static}$
-($\delta_2 = 0$).
-
-Flux tuning of transmon 2: $\delta_2$ shifts level $j$ by $j\,\delta_2$. This is the first-order
-effect of changing $E_J(\phi_{\rm ext})$: the frequency moves while the anharmonicity
-($\approx -E_C$) stays put,
+Exchange coupling in the rotating-wave approximation, only the control tuned (\texttt{hamiltonian}):
 \begin{equation}
-  f_2 \to f_2 + \delta_2, \qquad
-  \delta_2 \approx \frac{\partial f_{01}}{\partial\phi_{\rm ext}}\,\Delta\phi_{\rm ext},
-  \qquad \alpha_2 \ \text{unchanged}
+  \frac{H(\phi)}{h} = \sum_j E^{(c)}_j(\phi)\ket{j}\!\bra{j}\otimes\id_t
+    + \id_c\otimes\sum_j E^{(t)}_j\ket{j}\!\bra{j}
+    + g\,\big(b_c^{\dagger}\otimes b_t + b_c\otimes b_t^{\dagger}\big)
 \end{equation}
-good for excursions of a few hundred MHz.
-Lindblad operators of each transmon $k$ (from \texttt{transmon\_coherence}, the same noise
-models as in the single-transmon part), on the joint space:
-\begin{align}
-  L^{(1)}_j &= \sqrt{\frac{j}{T_1^{(1)}}}\;\ket{j-1}\!\bra{j}\otimes\id_2, \qquad
-  L^{(2)}_j = \sqrt{\frac{j}{T_1^{(2)}}}\;\id_1\otimes\ket{j-1}\!\bra{j} \\
-  L^{(1)}_\phi &= \sqrt{\frac{1}{2T_\phi^{(1)}}}\,\mathrm{diag}(-1,1,0,\dots)\otimes\id_2, \qquad
-  L^{(2)}_\phi = \sqrt{\frac{1}{2T_\phi^{(2)}}}\,\id_1\otimes\mathrm{diag}(-1,1,0,\dots)
-\end{align}
-Driven by a pulse on transmon $k$ (\texttt{apply\_gate}), through its charge, lab frame, no RWA:
-\begin{align}
-  H(t) &= H_0 + s(t)\,D_k, \qquad
-  D_1 = \nq_1\otimes\id_2, \qquad D_2 = \id_1\otimes\nq_2 \\
-  \omega_d &= 2\pi f_k^{\rm dressed}\ \text{(other qubit in } \ket{0})
-\end{align}
-Joint and marginal populations:
+The input \texttt{j\_coupling} $J_0$ is the $\ket{11}$--$\ket{20}$ coupling at the idle bias,
+$\braket{20|H|11} = g\,r^{(c)}_1 r^{(t)}_0 = g\,r^{(c)}_1$, so
 \begin{equation}
-  P_{jk} = \braket{j,k|\rho|j,k}, \qquad
-  P^{(1)}_j = \sum_k P_{jk}, \qquad P^{(2)}_k = \sum_j P_{jk}
+  g = \frac{J_0}{r^{(c)}_1(0)}, \qquad J = g\,r^{(c)}_1(\phi_{\rm CZ})
 \end{equation}
 
 %------------------------------------------------------------------
-\section*{Dressed spectrum and ZZ}
-The dressed state $\ket{\widetilde{jk}}$ is the eigenstate of $H(\delta_2)$ with the largest overlap
-with the bare $\ket{j,k}$, with its phase fixed so that this overlap is real and positive
-(\texttt{dressed\_states}); $E_{jk}$ is its energy. Dressed transition frequencies
-(\texttt{spectrum\_summary}):
+\section*{CZ point}
+The CZ needs $\ket{11}$ and $\ket{20}$ degenerate: the control's $1$--$2$ transition on the
+target's $0$--$1$ (\texttt{cz\_detuning}, root found by \texttt{brentq} on $\phi\in[0, 0.4]$):
+\begin{equation}
+  \Delta_{\rm CZ}(\phi) = \big[E^{(c)}_2(\phi) - E^{(c)}_1(\phi)\big] - f_t, \qquad f_t = E^{(t)}_1, \qquad
+  \Delta_{\rm CZ}(\phi_{\rm CZ}) = 0
+\end{equation}
+There $\ket{11}$ and $\ket{20}$ form an avoided crossing of gap $2J$; one full oscillation
+$\ket{11}\to\ket{20}\to\ket{11}$ gives $\ket{11}$ the phase $\pi$:
+\begin{equation}
+  t_{\rm CZ} = \frac{1}{2J} \qquad (\texttt{cz\_duration})
+\end{equation}
+
+%------------------------------------------------------------------
+\section*{Idle dressed states and ZZ}
+The coupling is always on, so the stationary states at the idle bias are dressed. $H(0)$ is
+diagonalized and $\ket{\widetilde{n_c n_t}}$ is the eigenvector with the largest $|\braket{n_c n_t|v}|$,
+with its sign chosen so that this component is positive (\texttt{idle\_states}); $E_{n_cn_t}$ is
+its energy (\texttt{idle\_energies}). The always-on ZZ shift (\texttt{static\_zz}):
+\begin{equation}
+  \zeta = E_{11} - E_{10} - E_{01} + E_{00}
+\end{equation}
+
+%------------------------------------------------------------------
+\section*{Decoherence}
+\texttt{qubit\_noise}$(q,\phi)$ is the qubit with its readout resonator as a
+\texttt{Transmon\_Resonator\_Dynamics} (previous part), giving $T_1^{(q)} = T_1^{\rm exp}$ (scqubits
+channels and Purcell) and $T_\phi^{(q)}$; the control's are evaluated at the pulse flux $\phi$
+(\texttt{collapse\_ops}; none if \texttt{decoherence=False}):
 \begin{align}
-  f_1 &= E_{10} - E_{00}, \qquad f_2 = E_{01} - E_{00} \qquad \text{(other qubit in } \ket{0}) \\
-  f_1^{(2\,{\rm exc})} &= E_{11} - E_{01}, \qquad f_2^{(1\,{\rm exc})} = E_{11} - E_{10} \\
-  \mathrm{ZZ} &= E_{11} - E_{10} - E_{01} + E_{00} = f_1^{(2\,{\rm exc})} - f_1
+  L^{(c)}_j &= \sqrt{\frac{j}{T_1^{(c)}(\phi)}}\;\ket{j-1}\!\bra{j}\otimes\id_t, \qquad
+  L^{(t)}_j = \sqrt{\frac{j}{T_1^{(t)}}}\;\id_c\otimes\ket{j-1}\!\bra{j} \\
+  L^{(c)}_\phi &= \sqrt{\frac{1}{2T_\phi^{(c)}(\phi)}}\,\mathrm{diag}(-1,1,0,\dots)\otimes\id_t, \qquad
+  L^{(t)}_\phi = \sqrt{\frac{1}{2T_\phi^{(t)}}}\,\id_c\otimes\mathrm{diag}(-1,1,0,\dots)
 \end{align}
-Second-order analytic ZZ (\texttt{zz\_analytic}): $\ket{1,1}$ is pushed by $\ket{2,0}$ and
-$\ket{0,2}$ (couplings $\sqrt2\,g$) while the $\ket{1,0}$, $\ket{0,1}$ shifts cancel,
+
+%------------------------------------------------------------------
+\section*{Flux-pulse dynamics}
+Square pulse: the control sits at $\phi$ for a time $t$. The edges are instantaneous for the
+coupling and adiabatic for each transmon (its level labels are kept). Rotating frame at $f_t$ for
+every excitation, with $\hat N_{\rm tot} = \hat N_c\otimes\id_t + \id_c\otimes\hat N_t$
+(\texttt{\_rotating\_hamiltonian}):
 \begin{equation}
-  \mathrm{ZZ} = \frac{2g^2\,(\alpha_1 + \alpha_2)}{(D + \alpha_1)(D - \alpha_2)}, \qquad
-  D = f_1 - (f_2 + \delta_2)
+  H_{\rm rot}(\phi) = 2\pi\big[H(\phi) - f_t\,\hat N_{\rm tot}\big], \qquad [H(\phi), \hat N_{\rm tot}] = 0
 \end{equation}
-It diverges at $D = -\alpha_1$ ($\ket{1,1}\approx\ket{2,0}$) and $D = \alpha_2$
-($\ket{1,1}\approx\ket{0,2}$).
-Anticrossing of $\ket{1,0}$ and $\ket{0,1}$ at $f_2 + \delta_2 = f_1$, with gap $2g$.
-Check (\texttt{scqubits\_check}): the same system built with \texttt{scqubits.HilbertSpace},
-$H = H^{(1)}\otimes\id_2 + \id_1\otimes H^{(2)} + g_{\rm raw}\,\hat n_1\otimes\hat n_2$ with
+so the frame is exact and the $\sim5$~GHz oscillations are gone. \texttt{evolve} solves the master
+equation (\texttt{mesolve}) with $H_{\rm rot}$ and $L_k(\phi)$. \texttt{cz\_evolution} starts in
+$\ket{\widetilde{n_c n_t}}$ and writes the states in the idle dressed basis,
 \begin{equation}
-  g_{\rm raw} = \frac{g}{|n^{(1)}_{01}|\,|n^{(2)}_{01}|}
+  \tilde\rho = W^{\dagger}\rho\,W, \qquad W = \Big[\ket{\widetilde{00}},\ \ket{\widetilde{01}},\ \dots\Big]
+  \quad \text{(columns ordered like the index)}
+\end{equation}
+\texttt{chevron}: start in $\ket{\widetilde{11}}$ and record, against $\phi$ and $t$,
+\begin{equation}
+  P(t = 1) = \sum_{n_c} \tilde\rho_{(n_c 1),(n_c 1)}
 \end{equation}
 
 %------------------------------------------------------------------
-\section*{Swap oscillations}
-Start in $\ket{1,0}$ with transmon 2 tuned onto transmon 1 ($\delta_2 = f_1 - f_2$), undriven:
+\section*{The gate as a channel}
+With decoherence the gate is a map between density matrices of the computational dressed states
+$\ket{d_a}\in\{\ket{\widetilde{00}},\ket{\widetilde{01}},\ket{\widetilde{10}},\ket{\widetilde{11}}\}$, stored as
+$G[a,b]$ = the output for the input $\ket{d_a}\!\bra{d_b}$ (\texttt{flux\_pulse\_channel}). The
+Liouvillian is constant during the pulse, so
 \begin{equation}
-  P_{10}(t) = \cos^2(2\pi g\,t), \qquad P_{01}(t) = \sin^2(2\pi g\,t), \qquad
-  T_{\rm swap} = \frac{1}{4g}, \qquad T_{\rm period} = \frac{1}{2g}
+  \mathcal S = e^{\mathcal L t}, \qquad
+  G[a,b]_{ij} = p_i\,p_j^{*}\,\bra{d_i}\,\mathcal S\big[\ket{d_a}\!\bra{d_b}\big]\,\ket{d_j}
 \end{equation}
-(default window: 3 periods), with $g$ in GHz and $t$ in ns.
+where $p$ moves from the solver's frame to the one rotating at each qubit's idle dressed
+frequency, $\tilde f_c = E_{10} - E_{00}$, $\tilde f_t = E_{01} - E_{00}$:
+\begin{equation}
+  p_{n_cn_t} = \exp\!\Big[\ii\,2\pi t\,\big(n_c\tilde f_c + n_t\tilde f_t - (n_c + n_t) f_t\big)\Big]
+\end{equation}
+Leakage shows up as $\mathrm{Tr}\,G[a,a] < 1$. Applying the map (\texttt{apply\_channel}):
+\begin{equation}
+  \rho_{\rm out} = \sum_{a,b} \rho_{ab}\,G[a,b]
+\end{equation}
+Single-qubit phases (\texttt{local\_phases}, in turns) and the conditional phase
+(\texttt{conditional\_phase}), from the coherences with $\ket{00}$:
+\begin{align}
+  \phi_c &= -\frac{1}{2\pi}\arg G[10,00]_{10,00} \bmod 1, \qquad
+  \phi_t = -\frac{1}{2\pi}\arg G[01,00]_{01,00} \bmod 1 \\
+  \phi_{\rm cond} &= \arg\frac{G[11,00]_{11,00}}{G[10,00]_{10,00}\;G[01,00]_{01,00}} \bmod 2\pi
+  \qquad (\pi \text{ for a CZ})
+\end{align}
+For a unitary $M$, $G[a,0]_{a,0} = M_{aa}M_{00}^{*}$, so
+$\phi_{\rm cond} = \phi_{11} - \phi_{10} - \phi_{01} + \phi_{00}$.
+The CZ is the pulse followed by virtual $Z$ on both qubits (\texttt{cz\_gate}):
+\begin{equation}
+  G[a,b] \to Z\,G[a,b]\,Z^{\dagger}, \qquad Z = Z(2\pi\phi_c)\otimes Z(2\pi\phi_t)
+\end{equation}
+Average gate fidelity with the ideal CZ, $u = (1,1,1,-1)$, $d = 4$ (\texttt{gate\_fidelity}):
+\begin{equation}
+  F = \frac{\sum_{a,b} u_a^{*}u_b\,G[a,b]_{ab} + \sum_a \mathrm{Tr}\,G[a,a]}{d(d+1)}
+  \;\xrightarrow{\ \text{unitary } M\ }\; \frac{|\mathrm{Tr}(U_{\rm CZ}^{\dagger}M)|^2 + \mathrm{Tr}(M^{\dagger}M)}{20}
+\end{equation}
+\texttt{calibrate\_cz}: Nelder--Mead maximization of $F$ over $(\phi, t)$, starting at
+$(\phi_{\rm CZ}, t_{\rm CZ})$ (initial steps $5\times10^{-4}$ flux quanta and $3$~ns).
 
 %------------------------------------------------------------------
-\section*{Two-qubit gates by flux pulses}
-Flux pulse on transmon 2 (\texttt{flux\_pulse}), cosine ramps of length $t_{\rm ramp}$ and a flat
-top $t_{\rm flat}$ at $\delta_2 = \delta$, $t_{\rm tot} = t_{\rm flat} + 2t_{\rm ramp}$:
+\section*{Experiments}
+\paragraph{Phase compensation (\texttt{phase\_compensation}, \texttt{fit\_phase}).} Ramsey of qubit $q$
+with the other in $\ket{0}$: $X_{\pi/2}$ -- flux pulse -- virtual $Z(2\pi\varphi)$ -- $X_{\pi/2}$, and
+$P_1^{(q)}(\varphi)$ for $\varphi\in[0,1)$ turns. Linear least squares,
 \begin{equation}
-  \delta_2(t) = \delta\cdot\begin{cases}
-    \tfrac12\big[1 - \cos(\pi t/t_{\rm ramp})\big] & t < t_{\rm ramp} \\
-    1 & t_{\rm ramp} \le t \le t_{\rm ramp} + t_{\rm flat} \\
-    \tfrac12\big[1 - \cos\big(\pi(t_{\rm tot} - t)/t_{\rm ramp}\big)\big] & t > t_{\rm ramp} + t_{\rm flat}
+  P(\varphi) = a + c\cos 2\pi\varphi + s\sin 2\pi\varphi = a + A\cos\big(2\pi(\varphi - \varphi^{*})\big), \qquad
+  \varphi^{*} = \frac{\operatorname{atan2}(s, c)}{2\pi} \bmod 1, \qquad A = \sqrt{c^2 + s^2}
+\end{equation}
+$\varphi^{*}$ is the measured virtual-$Z$ correction.
+\paragraph{Bell state (\texttt{bell\_state}).}
+$Y_{\pi/2}\otimes Y_{\pi/2}$ -- CZ -- $Y_{-\pi/2}$ on the control:
+\begin{equation}
+  \ket{00} \to \ket{++} \to \tfrac{1}{\sqrt2}\big(\ket{0}\ket{+} + \ket{1}\ket{-}\big)
+  \to \ket{\Phi^-} = \tfrac{1}{\sqrt2}\big(\ket{00} - \ket{11}\big)
+\end{equation}
+\paragraph{Spectrum (\texttt{plot\_spectrum}).} Control $0$--$1$ and $1$--$2$ against flux next to the
+target's, the CZ point, and the two eigenvalues with the most $\ket{11}$, $\ket{20}$ weight near it
+(gap $2J$).
+
+%==================================================================
+\part*{Spin locking of the coupled pair (\texttt{spin\_locking\_tools.py})}
+\noindent Model of G.~Sivan and O.~Kfir, ``Spin-Locking Transmon Qubits for Local Autonomy:
+Suppressing ZZ Crosstalk in Simultaneous Operation'', built on \texttt{Coupled\_Transmons} (previous
+part). Frequencies and Rabi frequencies in GHz ($\Omega$ here is the paper's $\Omega/2\pi$), times in
+ns; generators are multiplied by $2\pi$ to give rad/ns. $q\in\{c, t\}$ is a qubit, $\bar q$ the other.
+\texttt{spin\_locking.py} rescales the paper's drive amplitudes by $|\zeta|/\zeta_{\rm paper}$,
+$\zeta_{\rm paper} = 139$~kHz (\texttt{PAPER\_ZZ}).
+
+%------------------------------------------------------------------
+\section*{Dressed basis and the frame of the two drives (\texttt{SpinLockedPair})}
+Both transmons are kept whole: all $N$ levels, the exchange coupling and the Lindblad operators of
+\texttt{Coupled\_Transmons}. The basis is the idle dressed basis $\ket{\widetilde{n_cn_t}}$ of the previous
+part; a bare operator $A$ is taken to it by (\texttt{\_dressed})
+\begin{equation}
+  \tilde A = W^{\dagger}A\,W
+\end{equation}
+Idle quantities (other qubit in $\ket{0}$):
+\begin{align}
+  f_{01}^{c} &= E_{10} - E_{00}, \qquad f_{01}^{t} = E_{01} - E_{00} \\
+  \alpha_c &= E_{20} - 2E_{10} + E_{00}, \qquad \alpha_t = E_{02} - 2E_{01} + E_{00} \\
+  \zeta &= E_{11} - E_{10} - E_{01} + E_{00}
+\end{align}
+Qubit $q$ is driven at (\texttt{f\_drive})
+\begin{equation}
+  f_{d,q} = f_{01}^{q} + \delta_q
+\end{equation}
+with $\delta_q$ = \texttt{detuning}, default $0$: on resonance with the spectator in $\ket{0}$, as the
+paper calibrates. With two drive frequencies the bare exchange coupling would pick up a phase
+$e^{\pm\ii2\pi(f_{d,c} - f_{d,t})t}$. In the dressed basis the idle Hamiltonian is diagonal, so each
+dressed state is given its own frame frequency instead:
+\begin{align}
+  \hat F &= \sum_{n_c,n_t}\big(n_c f_{d,c} + n_t f_{d,t}\big)\,
+     \ket{\widetilde{n_cn_t}}\!\bra{\widetilde{n_cn_t}} \qquad (\texttt{frame}) \\
+  \tilde\rho(t) &= e^{\ii2\pi\hat Ft}\;W^{\dagger}\rho_{\rm lab}(t)\,W\;e^{-\ii2\pi\hat Ft} \\
+  h_0 &= \sum_{n_c,n_t}\big(E_{n_cn_t} - n_c f_{d,c} - n_t f_{d,t}\big)\,
+     \ket{\widetilde{n_cn_t}}\!\bra{\widetilde{n_cn_t}}
+\end{align}
+$h_0$ is constant, and the coupling is already inside $E_{n_cn_t}$: the always-on ZZ, the dispersive
+shifts and the $\ket{11}$--$\ket{20}$ repulsion are exact. For example, with $\delta_t = 0$ the
+target's $\ket{1}$ is at rest with the control in $\ket{0}$ and precesses at $\zeta$ with the control
+in $\ket{1}$:
+\begin{equation}
+  (E_{01} - E_{00}) - f_{d,t} = 0, \qquad (E_{11} - E_{10}) - f_{d,t} = \zeta
+\end{equation}
+
+%------------------------------------------------------------------
+\section*{Drives (rotating-wave approximation)}
+Label projector (\texttt{\_secular}): the part of $A$ that changes the labels by $(\Delta_c,\Delta_t)$,
+\begin{equation}
+  \mathcal P_{(\Delta_c,\Delta_t)}[A]_{ij} =
+  \begin{cases} A_{ij} & \big(n_c(i) - n_c(j),\ n_t(i) - n_t(j)\big) = (\Delta_c, \Delta_t) \\ 0 & \text{otherwise}\end{cases}
+\end{equation}
+Dressed lowering operators of the two qubits (\texttt{lower}), from the ladders $b_q$ of the
+previous part at the idle bias:
+\begin{equation}
+  B_c = \mathcal P_{(-1,0)}\big[W^{\dagger}(b_c\otimes\id_t)W\big], \qquad
+  B_t = \mathcal P_{(0,-1)}\big[W^{\dagger}(\id_c\otimes b_t)W\big]
+\end{equation}
+The dropped elements rotate at about the qubit--qubit detuning ($\sim0.66$~GHz) or faster. A drive on
+$q$ with Rabi frequency $\Omega_q$ on its $0$--$1$ transition and phase $\varphi_q$ is, in this frame,
+\begin{equation}
+  H = h_0 + \sum_q \frac{\Omega_q}{2}\Big(e^{-\ii\varphi_q}B_q + e^{\ii\varphi_q}B_q^{\dagger}\Big)
+\end{equation}
+In the $0$--$1$ block ($B_q\to\ket{0}\!\bra{1}$) this is
+$\frac{\Omega_q}{2}(\cos\varphi_q\,\sigma_x + \sin\varphi_q\,\sigma_y)$, a field along
+$\cos\varphi_q\,\hat x + \sin\varphi_q\,\hat y$. $B_q$ keeps its $1$--$2$ element ($\approx\sqrt2$), so the
+drive's Stark shift and leakage are included. $f_{d,q}$ enters only through $h_0$.
+
+%------------------------------------------------------------------
+\section*{Dissipation (secular approximation)}
+Each Lindblad operator $L_k$ of \texttt{collapse\_ops}$(0)$ is taken to the dressed basis and split into
+parts with a definite change of the labels (\texttt{\_shifts}), each used as a Lindblad operator:
+\begin{equation}
+  W^{\dagger}L_kW = \sum_{(\Delta_c,\Delta_t)}\mathcal P_{(\Delta_c,\Delta_t)}\big[W^{\dagger}L_kW\big]
+  \quad\Longrightarrow\quad
+  \{L\} = \Big\{\mathcal P_{(\Delta_c,\Delta_t)}\big[W^{\dagger}L_kW\big]\Big\}_{k,\,(\Delta_c,\Delta_t)}
+\end{equation}
+In the frame each part only acquires the overall phase
+$e^{-\ii2\pi(\Delta_cf_{d,c} + \Delta_tf_{d,t})t}$, which cancels in its dissipator; the cross terms
+between different parts oscillate and are dropped.
+
+%------------------------------------------------------------------
+\section*{Liouvillian and propagator}
+Column stacking, $\mathrm{vec}(A\rho B) = (B^{T}\otimes A)\,\mathrm{vec}\,\rho$
+(\texttt{to\_vec}, \texttt{to\_mat}, \texttt{superop}, \texttt{liouvillian}):
+\begin{align}
+  \mathcal L &= -\ii\,2\pi\big(\id\otimes H - H^{T}\otimes\id\big)
+    + \sum_k\Big[L_k^{*}\otimes L_k - \tfrac12\big(\id\otimes L_k^{\dagger}L_k + (L_k^{\dagger}L_k)^{T}\otimes\id\big)\Big] \\
+  \mathcal S[A] &= A^{*}\otimes A, \qquad \mathrm{vec}(A\rho A^{\dagger}) = \mathcal S[A]\,\mathrm{vec}\,\rho
+\end{align}
+($H$ in GHz, $L_k$ in ns$^{-1/2}$.) In a segment with constant drives $\mathcal L$ is constant
+(\texttt{propagator}, cached per drive setting) and is propagated exactly (\texttt{Propagator}):
+\begin{equation}
+  \mathrm{vec}\,\tilde\rho(t) = e^{\mathcal Lt}\,\mathrm{vec}\,\tilde\rho(0), \qquad
+  \mathcal L = V\,\mathrm{diag}(w_k)\,V^{-1} \ \Rightarrow\ e^{\mathcal Lt} = V\,\mathrm{diag}\big(e^{w_kt}\big)\,V^{-1}
+\end{equation}
+One eigendecomposition, then any $t$ costs two matrix--vector products. It is used if
+$\mathrm{cond}(V) < 10^{8}$ and $\|V\mathrm{diag}(w)V^{-1} - \mathcal L\| < 10^{-8}\|\mathcal L\|$; otherwise
+$e^{\mathcal Lt}$ is computed with \texttt{expm} and cached per $t$.
+
+%------------------------------------------------------------------
+\section*{Pulses, virtual $Z$ and readout}
+Microwave pulses are ideal and instantaneous (the paper's are 48~ns DRAG pulses) and act on the
+$0$--$1$ block of $q$'s label (\texttt{pulse}, \texttt{virtual\_z}):
+\begin{align}
+  R(\theta,\varphi) &= \exp\!\Big[-\ii\frac\theta2\big(\cos\varphi\,\sigma_x + \sin\varphi\,\sigma_y\big)\Big], \qquad
+  Z(\theta) = \mathrm{diag}\big(e^{-\ii\theta/2}, e^{\ii\theta/2}\big) \\
+  U_c &= (R\oplus\id_{N-2})\otimes\id_t, \qquad U_t = \id_c\otimes(R\oplus\id_{N-2}), \qquad
+  \tilde\rho\to U_q\,\tilde\rho\,U_q^{\dagger}
+\end{align}
+$R_X(\theta) = R(\theta, 0)$, $R_Y(\theta) = R(\theta, \tfrac\pi2)$; $\pm R_Y(\tfrac\pi2)$ takes $\ket{0}$ to
+$\pm x$. $Z(\theta)$ turns the Bloch vector by $+\theta$ about $z$. Readout, the other qubit traced
+out (\texttt{p1}, \texttt{bloch}):
+\begin{align}
+  P_1^{(q)} &= \sum_{i:\ n_q(i)\ge1}\tilde\rho_{ii} \qquad (\text{threshold readout: } \ket{2} \text{ counts as } 1) \\
+  \rho^{(t)}_{ab} &= \sum_k\tilde\rho_{(k,a),(k,b)}, \qquad
+  \rho^{(c)}_{ab} = \sum_k\tilde\rho_{(a,k),(b,k)}, \qquad a, b\in\{0,1\} \\
+  \bm r_q &= \big(2\,\mathrm{Re}\,\rho^{(q)}_{01},\ -2\,\mathrm{Im}\,\rho^{(q)}_{01},\ \rho^{(q)}_{00} - \rho^{(q)}_{11}\big)
+\end{align}
+$\bm r_q$ is not renormalized, so $|\bm r_q| < 1$ after leakage.
+
+%------------------------------------------------------------------
+\section*{Pulse sequences}
+\texttt{wait} and \texttt{trajectory} apply $e^{\mathcal Lt}$ for one or many $t$. \texttt{run\_events}:
+constant drives with instantaneous pulses $\mathcal U_m$ at $t_1 < t_2 < \dots$,
+\begin{equation}
+  \tilde\rho(t) = e^{\mathcal L(t - t_m)}\,\mathcal U_m\,e^{\mathcal L(t_m - t_{m-1})}\cdots\mathcal U_1\,e^{\mathcal Lt_1}\,\tilde\rho(0)
+\end{equation}
+\texttt{pulse\_sequence}: undriven, pulses at fixed fractions $0\le s_1\le s_2\le\dots\le1$ of the window
+$\tau$, free intervals $(s_{m+1} - s_m)\tau$, evaluated for every $\tau$ at once.
+
+%------------------------------------------------------------------
+\section*{Drive calibration}
+The drive couples $\ket{1}$ to $\ket{2}$, detuned by $\alpha_q$, and pushes $\ket{1}$ up
+(\texttt{stark\_shift}, paper App.~A5):
+\begin{equation}
+  \delta_{\rm S}(\Omega) = \frac{\big(|(B_q)_{12}|\,\Omega/2\big)^2}{|\alpha_q|} \;\approx\; \frac{\Omega^2}{2|\alpha_q|}
+\end{equation}
+Detuning that removes the tilt of the SL axis (\texttt{zero\_tilt\_detuning}, App.~H step vi):
+\begin{equation}
+  \delta_q = \delta_{\rm S}(\Omega) + \begin{cases}
+    \zeta/2 & \texttt{'mean'}: \text{ centred between } f_{01}^q \text{ and } f_{01}^q + \zeta
+      \text{ (neighbour spin-locked, or static in } \ket{0} \text{ or } \ket{1}) \\
+    0 & \texttt{'zero'}: \text{ on resonance with the neighbour in } \ket{0}
   \end{cases}
 \end{equation}
-with the pulse Hamiltonian
-\begin{equation}
-  H(t) = 2\pi\Big[H_{\rm static} + \delta_2(t)\,\id_1\otimes\hat N_2\Big]
-\end{equation}
-\paragraph{Calibration (\texttt{calibrate}).}
-The operating point is the $\delta_2$ where the two relevant states anticross, found by
-minimizing their dressed splitting $\Delta E_{\min}$ (the bare-energy guess is off by the level
-shifts from the coupling); the guess and the time on resonance:
+\texttt{recentered} returns a new \texttt{SpinLockedPair} with these $\delta_q$, hence a new $\hat F$ and $h_0$.
+
+%------------------------------------------------------------------
+\section*{The CZ flux pulse in this frame (\texttt{cz\_map}, \texttt{cz\_phases}, \texttt{cz})}
+During the flux pulse $h_0$ does not apply. A square pulse (control at $\phi$ for a time $t$, from $t_0$),
+with the target optionally driven $(\Omega, \varphi)$, is propagated in the bare basis in the frame
+rotating at $f_{\rm ref} = f_{d,t}$ for every excitation. $[H(\phi), \hat N_{\rm tot}] = 0$, so this frame is
+exact and the target drive in it is constant:
 \begin{align}
-  \text{CZ:} \quad & \ket{1,1}\leftrightarrow\ket{0,2}, \quad \text{coupling} \approx \sqrt2\,g, \quad
-  \delta_2^{\rm guess} = E^{(1)}_1 + E^{(2)}_1 - E^{(2)}_2, \quad t_{\rm on} = \frac{1}{\Delta E_{\min}} \\
-  \text{iSWAP:} \quad & \ket{1,0}\leftrightarrow\ket{0,1}, \quad \text{coupling} = g, \quad
-  \delta_2^{\rm guess} = E^{(1)}_1 - E^{(2)}_1, \quad t_{\rm on} = \frac{1}{2\Delta E_{\min}}
+  H' &= H(\phi) - f_{\rm ref}\hat N_{\rm tot}
+    + \frac\Omega2\Big(e^{-\ii\varphi'}\,\id_c\otimes b_t + e^{\ii\varphi'}\,\id_c\otimes b_t^{\dagger}\Big),
+  \qquad \varphi' = \varphi - 2\pi f_{\rm ref}t_0 \\
+  \mathcal S_{\rm bare} &= \exp\!\Big(\mathcal L\big[2\pi H', \{L_k(\phi)\}\big]\,t\Big)
 \end{align}
-A full cycle ($t = 1/\Delta E_{\min}$) returns $\ket{1,1}$ to itself with a $-1$ sign (CZ); half a
-cycle swaps $\ket{1,0}$ and $\ket{0,1}$ with a factor $\ii$ (iSWAP). \texttt{tune\_gate} scans
-$t_{\rm flat}$ around $t_{\rm on} - t_{\rm ramp}$ by $\pm$\texttt{span} (the cosine ramps add
-about half their length on resonance) and keeps the best fidelity.
-\paragraph{Gate unitary and quality (\texttt{gate\_unitary}, \texttt{gate\_metrics}).}
-Closed-system propagator of the pulse, restricted to the dressed computational states
-$\ket{d_i}\in\{\ket{\widetilde{00}},\ket{\widetilde{01}},\ket{\widetilde{10}},\ket{\widetilde{11}}\}$:
-\begin{equation}
-  U = \mathcal{T}\exp\!\left[-\ii\!\int_0^{t_{\rm tot}} H(t')\,\dd t'\right], \qquad
-  M_{ij} = \braket{d_i|U|d_j}
-\end{equation}
-Target gates, in the basis $\ket{00},\ket{01},\ket{10},\ket{11}$:
-\begin{equation}
-  \mathrm{CZ} = \mathrm{diag}(1,1,1,-1), \qquad
-  \mathrm{iSWAP} = \begin{pmatrix} 1&0&0&0 \\ 0&0&\ii&0 \\ 0&\ii&0&0 \\ 0&0&0&1 \end{pmatrix}
-\end{equation}
-Free single-qubit $Z$ rotations before and after (virtual $Z$ gates, which also absorb the
-lab-frame dynamic phases), $Z(a,b) = \mathrm{diag}\big(1,\,e^{\ii b},\,e^{\ii a},\,e^{\ii(a+b)}\big)$
-(\texttt{local\_z}), with $V = Z(a_2,b_2)\,G\,Z(a_1,b_1)$ for target $G$:
+($\varphi'$ is the carrier's phase at the start of the pulse.) From the SL frame at $t_0$ to the lab, and
+from the bare rotating frame back to the SL frame at $t_0 + t$:
 \begin{align}
-  F &= \max_{a_1,b_1,a_2,b_2}\;\frac{\big|\mathrm{Tr}(V^{\dagger}M)\big|^2 + \mathrm{Tr}(M^{\dagger}M)}{20}
-  && \text{(average gate fidelity)} \\
-  \text{leakage} &= 1 - \frac{\mathrm{Tr}(M^{\dagger}M)}{4}
-  && \text{(population lost from the subspace)} \\
-  \phi_{\rm cond} &= \phi_{00} - \phi_{01} - \phi_{10} + \phi_{11}, \qquad
-  \phi_{ij} = \arg M_{ii}
-  && (\pi \text{ for CZ})
+  A_{\rm in} &= W\,e^{-\ii2\pi\hat Ft_0}, \qquad
+  A_{\rm out} = e^{\ii2\pi\hat F(t_0 + t)}\,W^{\dagger}\,e^{-\ii2\pi f_{\rm ref}\hat N_{\rm tot}t} \\
+  \mathcal M_{\rm CZ} &= \mathcal S[A_{\rm out}]\;\mathcal S_{\rm bare}\;\mathcal S[A_{\rm in}]
 \end{align}
-\paragraph{Decoherence alone (\texttt{run\_flux\_pulse}).}
-Same pulse with the Lindblad operators (\texttt{mesolve}), from $\ket{++} = \tfrac12\sum_{jk}\ket{j,k}$
-($j,k\in\{0,1\}$); the effect of decoherence is the state fidelity to the closed-system result
-$\ket{\psi_{\rm closed}} = U\ket{++}$:
+Single-qubit phase corrections: for each $q$ prepare $R_Y^{(q)}(\tfrac\pi2)\ket{\widetilde{00}}$ (along $+x$),
+apply the undriven $\mathcal M_{\rm CZ}$ ($t_0 = 0$), read $\bm r_q = (x, y, z)$:
 \begin{equation}
-  F_{\rm noise} = \braket{\psi_{\rm closed}|\rho(t_{\rm tot})|\psi_{\rm closed}}
+  \theta_q = -\operatorname{atan2}(y, x), \qquad
+  \texttt{cz}:\ \tilde\rho\to Z_c(\theta_c)\,Z_t(\theta_t)\big[\mathcal M_{\rm CZ}\,\tilde\rho\big]
 \end{equation}
+
+%------------------------------------------------------------------
+\section*{Fits (\texttt{fit\_decay}, \texttt{residual\_spectrum})}
+Least squares of $y(t) = P_\infty + a\,g(t)$ (paper App.~D1), $P_\infty$ fitted or fixed (\texttt{p\_inf}):
+\begin{align}
+  \texttt{'exp'}:&\quad g = e^{-t/T} \\
+  \texttt{'osc'}:&\quad g = e^{-t/T}\big[(1 - w) + w\cos(2\pi ft + \phi)\big] \\
+  \texttt{'compressed'}:&\quad g = e^{-(t/T)^{n}}
+\end{align}
+The initial $T$ is the first $t > 0$ with $|y - P_\infty|/|a_0| < e^{-1}$. For \texttt{'osc'} the initial
+$f$ is the peak of the FFT (zero-padded $8\times$) of the residual of the \texttt{'exp'} fit, four
+starting phases are tried, and the oscillating fit is kept only if the \texttt{'exp'} rms exceeds
+$10^{-4}$ and the \texttt{'osc'} rms is below $0.7$ of it. Oscillation amplitude in $y$: $|a\,w|$.
+Residual spectrum (Fig.~4(e,f)), $N$ samples:
+\begin{equation}
+  S(f_k) = \frac2N\Big|\mathrm{FFT}\big[r - \bar r\big]_k\Big|, \qquad r = y - y^{\texttt{exp}}_{\rm fit}
+\end{equation}
+
+%------------------------------------------------------------------
+\section*{Experiments}
+\paragraph{Idle decays (\texttt{idle\_experiments}, Figs.~9, 10).} For each qubit, \emph{sequential} (only
+that qubit pulsed, the other in $\ket{0}$) and \emph{simultaneous} (both play the sequence), undriven:
+\begin{align}
+  T_1:&\quad R_X(\pi)\ -\ t\ -\ P_1 \\
+  \text{Ramsey}:&\quad -R_Y(\tfrac\pi2)\ -\ t\ -\ {-R_Y(\tfrac\pi2)}\ -\ P_1 \\
+  \text{Hahn echo}:&\quad R_X(\tfrac\pi2)\ -\ \tfrac\tau2\ -\ R_X(\pi)\ -\ \tfrac\tau2\ -\ R_X(-\tfrac\pi2)\ -\ P_1
+\end{align}
+Sequential runs are fitted with \texttt{'exp'}, simultaneous ones with \texttt{'osc'}: with the neighbour in a
+superposition the qubit's frequency is $f_{01}^q$ or $f_{01}^q + \zeta$, so the decay beats at $|\zeta|$.
+
+\paragraph{Pulsed decoupling (\texttt{decoupling}, Figs.~2, 11).} $R_X(\tfrac\pi2)$ at $0$, then $\pi$ pulses at
+fractions of $\tau$:
+\begin{align}
+  \text{XY4}:&\quad s_k = \frac{2k+1}{8},\ \ k = 0..3,\ \text{axes } X, Y, X, Y \quad \text{(both qubits, same instants)} \\
+  \text{staggered}:&\quad \text{target XY4; control } s_k = \frac{2k+1}{16},\ k = 0..7,\ \text{axes alternating } X, Y
+\end{align}
+In the staggered version the control's $\pi$ pulses fall between the target's, so the toggling-frame
+signs satisfy $\int_0^\tau s_c(t)s_t(t)\,\dd t = 0$ and the ZZ term is refocused. Read out with final-pulse
+phase cycling (\texttt{\_phase\_cycled}), which decays from $1$ to $\tfrac12$:
+\begin{equation}
+  P_{\rm cyc} = \tfrac12\Big(1 + P_1\big[R_X(\tfrac\pi2)\big] - P_1\big[R_X(-\tfrac\pi2)\big]\Big)
+\end{equation}
+Fits: XY4 \texttt{'osc'}, staggered \texttt{'compressed'}.
+
+\paragraph{Spin locking (\texttt{spin\_lock}, \texttt{t1rho}, Fig.~2(b)).} For the qubits in
+$\{q: \Omega_q\}$ at once, the other one a spectator idle in $\ket{s}$, $s\in\{0,1\}$:
+\begin{equation}
+  \mp R_Y(\tfrac\pi2)\ \ (\ket{0}\to\mp x)\ -\ \text{drive } (\Omega_q, \varphi_q = 0) \text{ for } t\ -\ {-R_Y(\tfrac\pi2)}\ (-x\to\ket{1})\ -\ P_1
+\end{equation}
+(with phases $\varphi_q$ the pulse axes are $\tfrac\pi2 + \varphi_q$). The two preparations give $P_1^{-}$
+(starts at $1$) and $P_1^{+}$ (starts at $0$), combined as
+\begin{equation}
+  P_{\rm cyc} = \tfrac12\big(1 + P_1^{-} - P_1^{+}\big), \qquad P_{\rm cyc}^{\rm fit} = P_\infty + a\,e^{-t/T_{1\rho}}
+\end{equation}
+
+\paragraph{Mean-detuning model (\texttt{mean\_detuning\_model}, App.~B4).} A qubit locked along $x$ with a
+detuning $\delta$ from its drive precesses about the tilted field $(\Omega, 0, \delta)$; its component along
+the lock axis is $\cos^2\theta + \sin^2\theta\cos(2\pi\Omega_{\rm eff}t)$, $\sin\theta = \delta/\Omega_{\rm eff}$:
+\begin{equation}
+  \Omega_{\rm eff} = \sqrt{\Omega^2 + \delta^2}, \qquad
+  A_{P_1} = \frac{\delta^2}{2\,\Omega_{\rm eff}^2}, \qquad \delta = \frac\zeta2 \ \text{(default)}
+\end{equation}
+
+\paragraph{Matched sweep (\texttt{matched\_sweep}, Fig.~4).} Both qubits locked at the same $\Omega$, for each
+$\Omega$ in the list: the $P_1^{-}$ trace with an \texttt{'osc'} fit (free $P_\infty$) and the residual
+spectrum against the \texttt{'exp'} fit; the fitted $f$ and $|aw|$ are compared with $\Omega_{\rm eff}$ and
+$A_{P_1}$ above.
+
+\paragraph{Busy spectator (\texttt{busy\_spectator}, Fig.~3).} The target $\bar s$, next to a spectator $s$ that
+rests in $\ket{0}$ (\emph{quiet}) or plays a random gate from
+$\{R_X(\pm\tfrac\pi2), R_Y(\pm\tfrac\pi2), R_X(\pi), R_Y(\pi)\}$ at every $kT_g$ ($T_g = 188$~ns), averaged
+over $n_{\rm seq}$ random sequences (\emph{gates}):
+\begin{align}
+  \text{idle}:&\quad R_X(\tfrac\pi2)\ -\ \tau\ -\ C = \sqrt{x^2 + y^2} = 2|\rho^{(t)}_{01}| \\
+  \text{echo}:&\quad R_X(\tfrac\pi2)\ -\ \tfrac\tau2\ -\ R_X(\pi)\ -\ \tfrac\tau2\ -\ C \\
+  \text{SL}(\Omega):&\quad R_Y(\tfrac\pi2)\ (\to +x)\ -\ \text{drive } (\Omega, 0) \text{ for } \tau\ -\ \braket{\sigma_x} = x
+\end{align}
+Each signal is fitted with $a\,e^{-\tau/T}$ ($P_\infty = 0$), and the extra decay rate is
+\begin{equation}
+  \Gamma_{\rm busy} = \frac{1}{T_{\rm gates}} - \frac{1}{T_{\rm quiet}}
+\end{equation}
+
+\paragraph{Conditional phase (\texttt{conditional\_phase}, \texttt{conditional\_phase\_table}, Fig.~7).} The target's
+drive is recentered (\texttt{'mean'}: $\delta_t = \delta_{\rm S}(\Omega) + \zeta/2$). The control is prepared in
+$c\in\{0,1\}$, the target by $-R_Y(\tfrac\pi2)$ on $-x$, then for a window $\tau$ from the start:
+\begin{itemize}
+  \item \texttt{idle} / \texttt{SL}: no CZ, target idle / locked $(\Omega, 0)$;
+  \item \texttt{CZ idle} / \texttt{CZ SL on} / \texttt{CZ SL paused}: a CZ at the start, then for $\tau - t_{\rm CZ}$
+        the target idles / is locked with the drive kept on through the flux pulse / is locked only after it.
+\end{itemize}
+From the target's Bloch vector $\bm r^{(c)}$ for each control state:
+\begin{align}
+  \varphi_c &= \operatorname{atan2}(y_c, x_c), \qquad
+  \Delta\varphi = \arg e^{\ii(\varphi_1 - \varphi_0)} \in (-\pi, \pi] \quad ([0, 2\pi) \text{ with a CZ}) \\
+  \text{coherence} &= \frac{|\bm r^{(1)}_{xy}|}{|\bm r^{(0)}_{xy}|}, \qquad
+  \text{leakage} = \sum_{n_c\ge2}\tilde\rho_{ii} \ \text{ after the CZ, } c = 1
+\end{align}
+Idle, $\Delta\varphi$ grows as $2\pi\zeta\tau$, so the table estimates $|\zeta| = |\dd\Delta\varphi/\dd\tau|/2\pi$ from a
+linear fit. Locked, the tilt angles $\mp\zeta/2\Omega$ of the two control states leave only an oscillation of
+$\Delta\varphi$ of amplitude $\approx\zeta/\Omega$ (reported as $\tfrac12(\max - \min)$ after the first SL period).
+
+\paragraph{Gates in the dressed frame (\texttt{dressed\_gates}, Fig.~6).} Both qubits locked at the same
+$\Omega$, drives recentered (\texttt{'mean'}), $R_Y(\tfrac\pi2)$ prepares $\ket{\tilde0} = \ket{+}$, and after each of
+the first $n_{\rm blocks} - 1$ SL periods $T_{\rm SL} = 1/\Omega$ a virtual $Z(\tfrac\pi2)$ on both qubits. Ideal
+two-level reference:
+\begin{equation}
+  \ket{\psi(t)} = e^{-\ii2\pi h_xt}\ket{\psi}, \qquad h_x = \frac\Omega2\sigma_x, \qquad
+  \ket\psi \to Z(\tfrac\pi2)\ket\psi \ \text{after each block}
+\end{equation}
+Dressed frame: undo the drive's rotation about $x$ by $\vartheta = 2\pi\Omega t$, and relabel,
+\begin{equation}
+  y' = y\cos\vartheta + z\sin\vartheta, \qquad z' = -y\sin\vartheta + z\cos\vartheta, \qquad
+  (\tilde X, \tilde Y, \tilde Z) = (y', z', x)
+\end{equation}
+State fidelity to the ideal (pure) state, with the qubit's population in its $0$--$1$ block
+(\texttt{\_qubit\_trace}, $1 -$ leakage):
+\begin{equation}
+  F_q = \tfrac12\Big(\bm r_q\cdot\bm r_{\rm ideal} + \mathrm{Tr}\,\rho^{(q)}_{01\,\rm block}\Big)
+\end{equation}
+evaluated at the quarter-period checkpoints $t \in (T_{\rm SL}/4)\,\mathbb Z$ (16 samples per period).
+
+\paragraph{$T_{1\rho}$ against $\Omega$ (\texttt{t1rho\_sweep}).} $T_{1\rho}$ of each qubit locked alone
+(neighbour in $\ket{0}$), and with the neighbour locked as well at $1.25\,\Omega$, which keeps the two Rabi
+frequencies apart, away from the Hartmann--Hahn condition $\Omega_c = \Omega_t$ (App.~H step v).
+
+%------------------------------------------------------------------
+\section*{Limitations}
+The noise is Markovian (white): no $1/f$ noise and no two-level systems, so $T_{1\rho}$ does not sample a
+noise spectrum as in the experiment. With $L = \sqrt{1/T_1}\,\sigma_-$ and $L_\phi = \sqrt{1/2T_\phi}\,\sigma_z$, the
+lock axis decays at
+\begin{equation}
+  \frac{1}{T_{1\rho}} = \frac{1}{2T_1} + \frac{1}{T_\phi} \qquad \text{for any } \Omega,
+\end{equation}
+apart from the ZZ tilt, the Stark shift and leakage.
 
 \end{document}
