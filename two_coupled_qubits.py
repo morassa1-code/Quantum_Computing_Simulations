@@ -48,8 +48,13 @@ if __name__ == '__main__':
     system.plot_cz_evolution(flux_cz, t_cz)
     system.plot_chevron(flux_cz, t_cz)
     path = system.plot_bell(flux_cz, t_cz, phases)
+    system.plot_locking_vs_ramsey()
+    system.plot_pair_locking()
+    system.plot_decoupling()   
+    system.plot_drive_strength()
+    system.plot_busy_neighbour()
+    system.plot_locking_cz(flux_cz, t_cz)
+    system.plot_busy_neighbour()
+    system.plot_phase_compensation()
     print('figures saved next to', path)
 
-    # the spin-locking experiments of Sivan & Kfir on the same pair and CZ (spin_locking.py)
-    from spin_locking import run as run_spin_locking
-    run_spin_locking(system, flux_cz, t_cz)

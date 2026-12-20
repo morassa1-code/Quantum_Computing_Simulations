@@ -8,8 +8,8 @@ import matplotlib.pyplot as plt
 from scipy.linalg import expm
 from scipy.optimize import brentq, curve_fit, fsolve, minimize
 
-from simulation_tools import (TWO_PI, TransmonQubit, XGate, YGate, ZGate, fft_peak, get_output_dir,
-                              sinusoid_amp_phase, t2_theory, transmon_collapse_ops)
+from simulation_tools import (TWO_PI, RabiDrive, TransmonQubit, XGate, YGate, ZGate, fft_peak,
+                              get_output_dir, sinusoid_amp_phase, t2_theory, transmon_collapse_ops)
 
 scq.settings.PROGRESSBAR_DISABLED = False
 scq.settings.T1_DEFAULT_WARNING = False
@@ -617,11 +617,16 @@ class Coupled_Transmons:
         self.ej_control, self.ec_control = transmon_params(f_control, alpha_control)
         self.ej_target, self.ec_target = transmon_params(f_target, alpha_target)
         self.e_target, self.b_target = self._ladder(self.ej_target, self.ec_target)
-        _, b_idle = self._ladder(self.ej_control, self.ec_control)
-        self.g = j_coupling / b_idle[1, 2]
+        _, self.b_control = self._ladder(self.ej_control, self.ec_control)
+        self.g = j_coupling / self.b_control[1, 2]
 
         self.f_target = self.e_target[1]
         self.f_control = self.control_levels(0.0)[1]
+
+        # each transmon on its own (idle bias, no coupling) as a simulation_tools
+        # qubit, for single-qubit pulses: self.target.apply_gate(pulse)
+        self.control = self._single_qubit('control', self.control_levels(0.0))
+        self.target = self._single_qubit('target', self.e_target)
 
         # ---- 1. the CZ point
         # The CZ needs |11> and |20> at the same energy, i.e. f12 of the control =
@@ -651,6 +656,10 @@ class Coupled_Transmons:
                 # the |n_c n_t> component is positive, or superpositions of these
                 # states could pick up random minus signs
                 self.idle_states[n_c, n_t] = evecs[:, i] * np.sign(evecs[bare, i].real)
+        # real 0-1 frequencies of the coupled qubits, each with the other in |0>
+        e = self.idle_energies
+        self.f_control_idle = e[1, 0] - e[0, 0]
+        self.f_target_idle = e[0, 1] - e[0, 0]
 
     def _ladder(self, ej, ec, flux=0.0):
         """(level energies above the ground state, lowering operator b) of one transmon."""
@@ -658,6 +667,15 @@ class Coupled_Transmons:
         e = tmon.eigenvals(self.n_levels)
         n_mat = np.abs(tmon.matrixelement_table('n_operator', evals_count=self.n_levels))
         return e - e[0], np.diag(np.diagonal(n_mat, 1) / n_mat[0, 1], 1)
+
+    def _single_qubit(self, qubit, levels):
+        """TransmonQubit (rad/ns) with the f01, anharmonicity, T1 and T_phi of 'control' or 'target'."""
+        c_ops = []
+        if self.decoherence:
+            noise = self.qubit_noise(qubit)
+            c_ops = transmon_collapse_ops(self.n_levels, noise.t1_expected, noise.t_phi)
+        return TransmonQubit(omega_q=TWO_PI * levels[1], alpha=TWO_PI * (levels[2] - 2 * levels[1]),
+                             n_levels=self.n_levels, c_ops=c_ops)
 
     def _index(self, n_c, n_t):
         return n_c * self.n_levels + n_t
@@ -721,24 +739,26 @@ class Coupled_Transmons:
         """numpy operator on both transmons as a two-transmon qutip Qobj."""
         return qt.Qobj(matrix, dims=[[self.n_levels] * 2] * 2)
 
-    def _rotating_hamiltonian(self, flux):
+    def _rotating_hamiltonian(self, flux, omega_target=0.0):
         """
         H in rad/ns in the frame rotating at the target frequency,
         H - f_target * (total excitation number). The coupling conserves that
         number, so the frame is exact, and mesolve no longer has to follow the
-        ~5 GHz oscillations.
+        ~5 GHz oscillations. omega_target adds a drive along x on the target
+        (Omega/2pi in GHz, at f_target, RWA), which is constant in this frame.
         """
         levels = np.arange(self.n_levels)
         n_total = np.diag(np.add.outer(levels, levels).ravel())
-        return self._qobj(TWO_PI * (self.hamiltonian(flux) - self.f_target * n_total))
+        drive = 0.5 * omega_target * np.kron(np.eye(self.n_levels), self.b_target + self.b_target.T)
+        return self._qobj(TWO_PI * (self.hamiltonian(flux) - self.f_target * n_total + drive))
 
-    def evolve(self, rho0, flux, times):
+    def evolve(self, rho0, flux, times, omega_target=0.0):
         """
         Master-equation evolution during a flux pulse to `flux`: density matrices
         at `times` (rho0 is the state at times[0]), one per time, in the rotating
         frame of _rotating_hamiltonian.
         """
-        result = qt.mesolve(self._rotating_hamiltonian(flux), self._qobj(rho0), times,
+        result = qt.mesolve(self._rotating_hamiltonian(flux, omega_target), self._qobj(rho0), times,
                             c_ops=self.collapse_ops(flux),
                             options={**self.SOLVER_OPTIONS, 'store_states': True})
         return np.array([state.full() for state in result.states])
@@ -781,9 +801,7 @@ class Coupled_Transmons:
         n_states = len(self.COMPUTATIONAL)
         basis = np.column_stack([self.idle_states[s] for s in self.COMPUTATIONAL])
         # from the solver's frame to the one rotating at each qubit's idle frequency
-        e0 = self.idle_energies[0, 0]
-        f_c = self.idle_energies[1, 0] - e0
-        f_t = self.idle_energies[0, 1] - e0
+        f_c, f_t = self.f_control_idle, self.f_target_idle
         phase = np.array([np.exp(1j * TWO_PI * t * (n_c * f_c + n_t * f_t - (n_c + n_t) * self.f_target))
                           for n_c, n_t in self.COMPUTATIONAL])
         frame = np.outer(phase, phase.conj())
@@ -877,6 +895,316 @@ class Coupled_Transmons:
         U = np.kron(YGate(-np.pi / 2).unitary(), np.eye(2))
         return U @ rho @ U.conj().T
 
+    def spin_locking(self, omega=0.005, t_max=None, n_points=101, sigma=10.0):
+        """
+        Spin locking of the target: Y_pi/2 - drive along x for a time t - Y_pi/2.
+        The first pulse puts the Bloch vector on +x, parallel to the axis of the
+        locking drive, so the drive does not rotate it but holds it there. The
+        last pulse maps +x to |1>, so P1 starts near 1 and relaxes to 1/2:
+            P1(t) = b + a exp(-t/T1rho).
+
+        omega : Rabi frequency of the locking drive (Omega/2pi, GHz).
+        t_max : longest locking time in ns (default 3 T2).
+        n_points : number of locking times between 0 and t_max.
+        sigma : width of the two Gaussian pi/2 pulses in ns.
+
+        Everything is in the frame rotating at the qubit frequency (RWA), where
+        the resonant drive is constant; following the ~5 GHz carrier for ~100 us
+        would be very slow. The target is alone here: no coupling to the control,
+        so no ZZ shift. The noise is white, so 1/T1rho = 1/(2 T1) + 1/T_phi = 1/T2
+        for any omega well above 1/T2 and well below the anharmonicity.
+        Returns (T1rho [ns], t [ns], p1, fit curve on t).
+        """
+        if not self.decoherence:
+            raise ValueError('spin_locking fits a decay: it needs decoherence=True')
+        t_max = t_max or 3 * self.qubit_noise('target').t2_expected
+        t, p1 = self.locking_curve(omega, t_max, n_points, sigma)
+        model = lambda x, tau, a, b: b + a * np.exp(-x / tau)
+        popt, _ = curve_fit(model, t, p1, p0=[t_max / 3, 0.5, 0.5])
+        return popt[0], t, p1, model(t, *popt)
+
+    def locking_curve(self, omega, t_max, n_points=101, sigma=10.0, control_state=0,
+                      drive_detuning=0.0):
+        """
+        The sequence of spin_locking without the fit: returns (t [ns], p1).
+
+        omega : as in spin_locking. omega = 0 switches the locking drive off,
+            which leaves Y_pi/2 - wait - Y_pi/2: a Ramsey experiment.
+        control_state : 0 or 1, the state the control is held in. The pulses are
+            calibrated with the control in |0>; with the control in |1> the
+            always-on coupling shifts the target by static_zz, so the pulses are
+            off resonance by that much. (The control is not simulated: it does
+            not decay during the sequence.)
+        drive_detuning : drive frequency minus the target frequency (control in
+            |0>), in GHz. Applies to both pulses and to the locking drive.
+        """
+        qubit = self.target
+        # The drive frequency is set here: we work in the frame rotating at
+        # omega_drive, so H0 keeps only (qubit frequency - drive frequency)
+        omega_drive = qubit.omega_q + TWO_PI * drive_detuning
+        shift = TWO_PI * self.static_zz * control_state
+        H0 = qubit.H0 + (shift - omega_drive) * qt.num(qubit.n_levels)
+
+        def apply(pulse, rho, t0=0.0):
+            """apply_gate in the rotating frame, where the carrier frequency is 0."""
+            pulse.drive_frequency = 0.0
+            return qubit.apply_gate(pulse, psi0=rho, t0=t0, rwa=True, H0=H0)
+
+        # 1. |0> -> |+>
+        y90 = YGate(np.pi / 2, sigma=sigma, sample_rate=1.0)
+        _, traj = apply(y90, qt.ket2dm(qubit.ground_state))
+
+        # 2. lock along x (phase 0). One long drive gives the state at every locking
+        #    time; it lasts a few samples more than t_max so that its switch-off
+        #    stays outside the times we keep
+        step = t_max / (n_points - 1)
+        duration = t_max + 10 * step
+        lock = RabiDrive(TWO_PI * omega, duration=duration, phase=0.0, sample_rate=1.0 / step)
+        t, locked = apply(lock, qt.Qobj(traj[-1]), t0=duration / 2)  # starts at t = 0
+        t, locked = t[:n_points], locked[:n_points]
+
+        # 3. |+> -> |1> after each locking time (the same pulse again), and read P1
+        p1 = []
+        for rho in locked:
+            _, traj = apply(y90, qt.Qobj(rho))
+            p1.append(qubit.populations(traj)[-1, 1])
+        return t, np.array(p1)
+
+    def _pair_hamiltonian(self):
+        """
+        (H0, drive_control, drive_target) of the pair at idle, each qubit in the
+        frame of its own resonant drive: H / h = H0 + omega_c / 2 drive_control +
+        omega_t / 2 drive_target for drives along x (GHz, numpy arrays).
+        """
+        n = self.n_levels
+        # the energy of each state, minus what the two drive frames remove
+        levels = np.arange(n)
+        frame = np.add.outer(levels * self.f_control_idle, levels * self.f_target_idle).ravel()
+        H0 = np.diag(np.array(list(self.idle_energies.values())) - self.idle_energies[0, 0] - frame)
+        return (H0, np.kron(self.b_control + self.b_control.T, np.eye(n)),
+                np.kron(np.eye(n), self.b_target + self.b_target.T))
+
+    def _pair_pulse(self, axis, angle, qubits, omega_target=0.0, sigma=10.0):
+        """
+        Evolution operator of the pair during a Gaussian drive pulse: `angle` about
+        axis 'X' or 'Y' on 'control', 'target' or 'both', with the coupling on (and
+        the target's locking drive, if omega_target > 0) but without decoherence.
+        """
+        H0, drive_control, drive_target = self._pair_hamiltonian()
+        drive_op = {'control': drive_control, 'target': drive_target,
+                    'both': drive_control + drive_target}[qubits]
+        gate = {'X': XGate, 'Y': YGate}[axis](angle, sigma=sigma, sample_rate=1.0, drive_frequency=0.0)
+        H, times = self.target.driven_hamiltonian(
+            gate, t0=gate.envelope_duration / 2, rwa=True,
+            H0=self._qobj(TWO_PI * (H0 + 0.5 * omega_target * drive_target)), drive_op=self._qobj(drive_op))
+        return qt.propagator(qt.QobjEvo(H, tlist=times), times[-1], options={'nsteps': 100000}).full()
+
+    def _pair_wait(self, t, omega_control=0.0, omega_target=0.0):
+        """
+        exp(L t): a wait of t ns with constant locking drives and decoherence, as a
+        matrix acting on the column-stacked density matrix (see _apply_wait).
+        """
+        H0, drive_control, drive_target = self._pair_hamiltonian()
+        H = H0 + 0.5 * omega_control * drive_control + 0.5 * omega_target * drive_target
+        return expm(qt.liouvillian(self._qobj(TWO_PI * H), self.collapse_ops()).full() * t)
+
+    @staticmethod
+    def _apply_wait(wait, rho):
+        """The density matrix rho after a wait from _pair_wait."""
+        return (wait @ rho.ravel(order='F')).reshape(rho.shape, order='F')
+
+    def pair_locking_curve(self, omega_control, omega_target, t_max, n_points=101, sigma=10.0):
+        """
+        The sequence of locking_curve on both qubits at once, with the coupling:
+        Y_pi/2 on both - wait t - Y_pi/2 on both. Returns (t [ns], P1 of the
+        control, P1 of the target).
+
+        omega_control, omega_target : locking drive of each qubit during the wait
+            (Omega/2pi, GHz); 0 leaves that qubit undriven (Ramsey).
+
+        Each qubit is in the frame of its own drive, resonant with it when the
+        other qubit is in |0>. The coupling enters through idle_energies, which
+        contain the ZZ shift. The drives and the decoherence act as if the idle
+        states were the bare ones. The pi/2 pulses are Gaussian drives of width
+        sigma (ns), simulated with the coupling and the decoherence on.
+        """
+        n = self.n_levels
+        c_ops = self.collapse_ops()
+        # 1. the undriven pair, and what a drive on each qubit acts on
+        H0, drive_control, drive_target = self._pair_hamiltonian()
+
+        # 2. the Y_pi/2 pulse, played on both qubits at once. As in locking_curve the
+        #    carrier frequency is 0 in the drive frame; apply_gate gets the H0,
+        #    drive and decoherence of the pair instead of those of one qubit
+        y90 = YGate(np.pi / 2, sigma=sigma, sample_rate=1.0, drive_frequency=0.0)
+
+        def apply_y90(rho):
+            _, traj = self.target.apply_gate(y90, psi0=self._qobj(rho), rwa=True,
+                                             H0=self._qobj(TWO_PI * H0),
+                                             drive_op=self._qobj(drive_control + drive_target),
+                                             c_ops=c_ops)
+            return traj[-1]
+
+        # 3. the wait, with the constant locking drives along x. H is constant, so
+        #    one propagator exp(L dt) takes the state from each time to the next
+        #    (as in Transmon_Resonator_Dynamics.free_evolution)
+        H_lock = H0 + 0.5 * omega_control * drive_control + 0.5 * omega_target * drive_target
+        t = np.linspace(0, t_max, n_points)
+        step = expm(qt.liouvillian(self._qobj(TWO_PI * H_lock), c_ops).full() * t[1])
+
+        # 4. the sequence: pulse - wait t - pulse - readout
+        ground = np.zeros((n * n, n * n), dtype=complex)
+        ground[0, 0] = 1.0
+        rho = apply_y90(ground)
+        final = []
+        for _ in t:
+            final.append(apply_y90(rho))
+            rho = (step @ rho.ravel(order='F')).reshape(rho.shape, order='F')  # wait dt more
+        p = self.populations(np.array(final)).reshape(-1, n, n)  # p[time, n_c, n_t]
+        return t, p[:, 1, :].sum(axis=1), p[:, :, 1].sum(axis=1)
+
+    def decoupling_curve(self, pulses=(), omega_control=0.0, omega_target=0.0, t_max=40e3,
+                         n_points=81, sigma=10.0):
+        """
+        As pair_locking_curve, with pi pulses during the wait:
+        Y_pi/2 on both - [wait t, with the pulses inside] - Y_pi/2 on both.
+        Returns (t [ns], P1 of the control, P1 of the target).
+
+        pulses : list of (eighth, axis, qubits) in time order: a pi pulse about
+            axis 'X' or 'Y' on 'control', 'target' or 'both', after eighth/8 of the
+            waiting time. [(4, 'X', 'target')] is an echo on the target.
+        omega_control, omega_target : locking drives, as in pair_locking_curve.
+
+        Each kind of pulse is a Gaussian drive, simulated once with the coupling on
+        and then reused (as in measure_t2); decoherence during the pulses (80 ns
+        each for sigma = 10) is neglected, and t does not include their length.
+        """
+        n = self.n_levels
+        y90 = self._pair_pulse('Y', np.pi / 2, 'both', sigma=sigma)
+        pi_pulses = {(axis, qubits): self._pair_pulse(axis, np.pi, qubits, sigma=sigma)
+                     for axis, qubits in {(axis, qubits) for _, axis, qubits in pulses}}
+
+        # wait for 1/8 of the first time step; its k-th power is 1/8 of the k-th waiting time
+        t = np.linspace(0, t_max, n_points)
+        first = self._pair_wait(t[1] / 8, omega_control, omega_target)
+        eighth_of_t = np.eye(n ** 4, dtype=complex)
+
+        final = []
+        for _ in t:
+            rho = np.outer(y90[:, 0], y90[:, 0].conj())  # |00> after the first pulse
+            for k in range(9):  # k eighths of the waiting time have passed
+                for k_pulse, axis, qubits in pulses:
+                    if k_pulse == k:
+                        U = pi_pulses[axis, qubits]
+                        rho = U @ rho @ U.conj().T
+                if k < 8:
+                    rho = self._apply_wait(eighth_of_t, rho)
+            final.append(y90 @ rho @ y90.conj().T)
+            eighth_of_t = first @ eighth_of_t
+        p = self.populations(np.array(final)).reshape(-1, n, n)  # p[time, n_c, n_t]
+        return t, p[:, 1, :].sum(axis=1), p[:, :, 1].sum(axis=1)
+
+    def busy_neighbour_curves(self, omega, t_max=40e3, gate_period=500.0, n_sequences=20,
+                              sigma=10.0, seed=1):
+        """
+        Y_pi/2 - wait t - Y_pi/2 on the target (locked with `omega` during the wait,
+        0 = Ramsey) while the control runs random gates: every gate_period ns, one
+        of X or Y by +-pi/2 or pi. Returns (t [ns], P1 of the target with the
+        control idle in |0>, P1 for each random sequence (n_sequences, n_times)).
+
+        The gates are driven pulses (_pair_pulse), with the target's lock on. Half
+        of the decoherence during a gate is applied before it and half after. t is
+        a multiple of gate_period and includes the gates.
+        """
+        n = self.n_levels
+        rng = np.random.default_rng(seed)
+        y90 = self._pair_pulse('Y', np.pi / 2, 'target', sigma=sigma)
+        gates = [self._pair_pulse(axis, angle, 'control', omega, sigma) for axis, angle in
+                 [('X', np.pi / 2), ('X', -np.pi / 2), ('Y', np.pi / 2), ('Y', -np.pi / 2),
+                  ('X', np.pi), ('Y', np.pi)]]
+        t = np.arange(0.0, t_max + gate_period / 2, gate_period)
+        t_gate = XGate(sigma=sigma).envelope_duration
+        wait_idle = self._pair_wait(gate_period, omega_target=omega)
+        wait_busy = self._pair_wait(gate_period - t_gate, omega_target=omega)
+        half_decay = expm(qt.liouvillian(self._qobj(np.zeros((n * n, n * n))),
+                                         self.collapse_ops()).full() * t_gate / 2)
+
+        def run(sequence):
+            """P1 of the target at every t; sequence = one gate per period, None = idle control."""
+            rho = np.outer(y90[:, 0], y90[:, 0].conj())
+            final = [y90 @ rho @ y90.conj().T]
+            for k in range(len(t) - 1):
+                if sequence is None:
+                    rho = self._apply_wait(wait_idle, rho)
+                else:
+                    U = gates[sequence[k]]
+                    rho = self._apply_wait(half_decay, self._apply_wait(wait_busy, rho))
+                    rho = self._apply_wait(half_decay, U @ rho @ U.conj().T)
+                final.append(y90 @ rho @ y90.conj().T)
+            return self.populations(np.array(final)).reshape(-1, n, n)[:, :, 1].sum(axis=1)
+
+        sequences = rng.integers(len(gates), size=(n_sequences, len(t) - 1))
+        return t, run(None), np.array([run(sequence) for sequence in sequences])
+
+    def conditional_phase_curve(self, t_max, flux=None, t_cz=None, omega=0.0, omega_cz=0.0,
+                                n_points=101, sigma=10.0):
+        """
+        How much the control's state changes the phase of the target: control in
+        |0> or |1>, Y_pi/2 on the target, optionally a CZ, then wait t. The
+        conditional phase is phi(control in |1>) - phi(control in |0>), with phi
+        the angle of the target's Bloch vector in the xy plane. Ideally it is 180
+        degrees after a CZ, 0 without one, and stays there.
+
+        flux, t_cz : the CZ flux pulse (see calibrate_cz); None = no CZ.
+        omega : locking drive on the target during the wait (Omega/2pi, GHz).
+        omega_cz : locking drive on the target during the flux pulse (0 = paused).
+        Returns (t [ns], conditional phase [degrees], population of the control
+        above |1> at the start of the wait for the control prepared in |1>).
+        """
+        n = self.n_levels
+        y90 = self._pair_pulse('Y', np.pi / 2, 'target', sigma=sigma)
+        x180 = self._pair_pulse('X', np.pi, 'control', sigma=sigma)
+        t = np.linspace(0, t_max, n_points)
+        step = self._pair_wait(t[1], omega_target=omega)
+        if flux is not None:
+            _, phi_t = self.local_phases(self.flux_pulse_channel(flux, t_cz))
+
+        phases = []
+        for prepare in (np.eye(n * n), x180):
+            psi = (y90 @ prepare)[:, 0]
+            rho = np.outer(psi, psi.conj())
+            if flux is not None:
+                rho = self._pair_cz(rho, flux, t_cz, phi_t, omega_cz)
+            leakage = self.populations(rho[None]).reshape(n, n)[2:].sum()
+            phase = []
+            for _ in t:
+                # density matrix of the target alone; its 1-0 element has the phase
+                rho_target = np.einsum('iaib->ab', rho.reshape(n, n, n, n))
+                phase.append(np.angle(rho_target[1, 0]))
+                rho = self._apply_wait(step, rho)
+            phases.append(np.array(phase))
+        ideal = 0.0 if flux is None else np.pi
+        # the difference is only known up to full turns: take the one closest to ideal
+        difference = ideal + np.angle(np.exp(1j * (phases[1] - phases[0] - ideal)))
+        return t, np.degrees(difference), leakage
+
+    def _pair_cz(self, rho, flux, t, phi_t, omega_target=0.0):
+        """
+        rho (idle states, frame of the drives) after a CZ flux pulse, with the
+        target driven during it if omega_target > 0, and the virtual Z phi_t
+        (turns) on the target. The control's virtual Z is left out: it does
+        nothing to a control in |0> or |1>, the only states used here.
+        """
+        n_c, n_t = np.divmod(np.arange(self.n_levels ** 2), self.n_levels)
+        # idle states <-> bare states, as in cz_evolution
+        basis = np.column_stack(list(self.idle_states.values()))
+        rho = self.evolve(basis @ rho @ basis.conj().T, flux, [0, t], omega_target)[-1]
+        rho = basis.conj().T @ rho @ basis
+        # from the solver's frame to the frame of the drives (as in flux_pulse_channel)
+        turns = t * (n_c * self.f_control_idle + n_t * self.f_target_idle - (n_c + n_t) * self.f_target)
+        phase = np.exp(1j * TWO_PI * (turns + phi_t * n_t))
+        return np.outer(phase, phase.conj()) * rho
+
     # ------------------------------------------------------------------ plots
     # each one saves a .png to the run folder (see save_output)
 
@@ -968,6 +1296,196 @@ class Coupled_Transmons:
         plt.title('Bell state')
         plt.legend()
         return save_output('bell_state')
+
+    def plot_locking_vs_ramsey(self, omega=0.005, t_max=40e3, n_points=201, drive_detuning=0.0002):
+        """
+        Spin-locking test 1: does the locking drive protect the target from the ZZ
+        shift? P1 of the target with the drive off (Ramsey) and on (locked), with
+        the control in |0> (left) and in |1> (right). Returns the path.
+
+        drive_detuning : drive minus target frequency (GHz), to get Ramsey fringes
+            also with the control in |0>. The fringe frequency is |drive_detuning -
+            static_zz * control_state|, so the two panels differ by the ZZ shift.
+            Keep it well below omega (or the lock fails) and below half the
+            sampling rate, (n_points - 1) / (2 t_max) (or the fringes are aliased).
+        """
+        fig, axes = plt.subplots(1, 2, figsize=(11, 4.5), sharey=True)
+        for control_state, ax in enumerate(axes):
+            for drive, color, label in [(0.0, '#257de0', 'drive off (Ramsey)'),
+                                        (omega, '#f47230', f'drive on ({omega * 1e3:g} MHz)')]:
+                t, p1 = self.locking_curve(drive, t_max, n_points, control_state=control_state,
+                                           drive_detuning=drive_detuning)
+                # dashed, so that the curves can be told apart where they overlap
+                ax.plot(t / 1e3, p1, color=color, lw=2, ls='--' if drive else '-', label=label)
+            offset = (drive_detuning - self.static_zz * control_state) * 1e6
+            ax.set(xlabel='time between the two pulses (us)', ylim=(0, 1),
+                   title=f'control in |{control_state}>: drive - target = {offset:.0f} kHz')
+            ax.grid(color='#e7e7e7')
+            ax.legend()
+        axes[0].set_ylabel('P(target = 1)')
+        fig.tight_layout()
+        return save_output('locking_vs_ramsey')
+
+    def plot_drive_strength(self, ratios=(0.25, 0.5, 1, 2, 5), t_max=20e3, n_points=101):
+        """
+        Spin-locking test 2: how strong must the locking drive be? The target is
+        locked with the control in |1>, i.e. with the drive off resonance by the
+        ZZ shift, for omega = ratio * |static_zz|. Returns the path.
+
+        The state rotates about the axis (omega, 0, ZZ), which is tilted away from
+        x when the drive is weak. For a two-level qubit without decoherence
+            P1 = 1 - D/2 (1 - cos(2 pi f t)),
+            D = ZZ^2 / (omega^2 + ZZ^2),   f = sqrt(omega^2 + ZZ^2).
+        Left: P1(t). Right: the swing D of the oscillation, fitted and from the
+        formula. f must stay well below (n_points - 1) / (2 t_max).
+        """
+        zz = abs(self.static_zz)
+        t2 = self.qubit_noise('target').t2_expected
+        swing = lambda omega: zz ** 2 / (omega ** 2 + zz ** 2)
+        # slow decay of the locked part + decaying oscillation of the rest
+        model = lambda x, b, a, tau, c, tau_osc, f: (
+            b + a * np.exp(-x / tau) + c * np.exp(-x / tau_osc) * np.cos(TWO_PI * f * x))
+
+        fig, (left, right) = plt.subplots(1, 2, figsize=(11, 4.5))
+        shades = plt.get_cmap('Blues')(np.linspace(0.4, 1.0, len(ratios)))
+        fitted = []
+        for ratio, color in zip(ratios, shades):
+            omega = ratio * zz
+            t, p1 = self.locking_curve(omega, t_max, n_points, control_state=1)
+            left.plot(t / 1e3, p1, color=color, lw=2, label=f'{ratio:g} x ZZ = {omega * 1e6:.0f} kHz')
+            d = swing(omega)
+            popt, _ = curve_fit(model, t, p1, maxfev=20000,
+                                p0=[0.5, 0.5 * (1 - d), t2, 0.5 * d, t2, np.hypot(omega, zz)])
+            fitted.append(2 * popt[3])
+        left.set(xlabel='locking time (us)', ylabel='P(target = 1)', ylim=(0, 1),
+                 title=f'control in |1>: target shifted by {self.static_zz * 1e6:.0f} kHz')
+        left.legend(title='locking drive', loc='upper center', bbox_to_anchor=(0.5, -0.15), ncol=3)
+
+        x = np.geomspace(min(ratios) / 2, max(ratios) * 2, 200)
+        right.plot(x, swing(x * zz), color='#666666', lw=2, label='ZZ$^2$ / (omega$^2$ + ZZ$^2$)')
+        right.plot(ratios, fitted, 'o', color='#257de0', ms=8, label='simulation (fit)')
+        right.set(xscale='log', xlabel='drive strength omega / |ZZ|', ylabel='swing of the oscillation in P1',
+                  ylim=(0, 1), title='how much of the ZZ oscillation is left')
+        right.set_xticks(ratios, [f'{r:g}' for r in ratios])
+        right.minorticks_off()
+        right.legend()
+        for ax in (left, right):
+            ax.grid(color='#e7e7e7')
+        fig.tight_layout()
+        return save_output('drive_strength')
+
+    def plot_decoupling(self, omega=0.005, t_max=40e3, n_points=81):
+        """
+        Spin-locking test 4: pi pulses against a locking drive. Both qubits are in
+        a superposition; P1 of the target is shown when only the target is
+        protected (left) and when both qubits are, at the same time (right).
+            echo:  one pi pulse in the middle of the wait
+            XY4:   four pi pulses X-Y-X-Y, at 1/8, 3/8, 5/8, 7/8 of the wait
+            staggered XY4: the same, with the control's pulses halfway between the
+                target's (at 2/8, 4/8, 6/8, 8/8)
+        Returns the path.
+        """
+        echo = lambda qubits: [(4, 'X', qubits)]
+        xy4 = lambda qubits, start=1: [(start + 2 * i, axis, qubits) for i, axis in enumerate('XYXY')]
+        staggered = sorted(xy4('target') + xy4('control', start=2))
+        panels = [('only the target is protected', [
+                       ('no protection (Ramsey)', [], 0.0, '#257de0', '-'),
+                       ('echo', echo('target'), 0.0, '#f47230', '-'),
+                       ('XY4', xy4('target'), 0.0, '#00b894', '--'),
+                       ('locked', [], omega, '#191919', ':')]),
+                  ('both qubits are protected at once', [
+                       ('echo', echo('both'), 0.0, '#f47230', '-'),
+                       ('XY4', xy4('both'), 0.0, '#00b894', '--'),
+                       ('staggered XY4', staggered, 0.0, '#6a4ce2', '-'),
+                       ('locked', [], omega, '#191919', ':')])]
+        fig, axes = plt.subplots(1, 2, figsize=(11, 4.5), sharey=True)
+        for i, (ax, (title, curves)) in enumerate(zip(axes, panels)):
+            for label, pulses, drive, color, style in curves:
+                t, _, p1 = self.decoupling_curve(pulses, omega_control=drive if i == 1 else 0.0,
+                                                 omega_target=drive, t_max=t_max, n_points=n_points)
+                ax.plot(t / 1e3, p1, color=color, lw=2, ls=style, label=label)
+            ax.set(xlabel='time between the two Y90 pulses (us)', ylim=(0, 1), title=title)
+            ax.grid(color='#e7e7e7')
+            ax.legend()
+        axes[0].set_ylabel('P(target = 1)')
+        fig.tight_layout()
+        return save_output('decoupling')
+
+    def plot_busy_neighbour(self, omega=0.005, **kwargs):
+        """
+        Spin-locking test 5: does the target survive a control that runs random
+        gates? P1 of the target without (left) and with (right) the locking drive:
+        each random gate sequence (thin), their average (thick), and the control
+        idle in |0> (dashed). kwargs go to busy_neighbour_curves. Returns the path.
+        """
+        fig, axes = plt.subplots(1, 2, figsize=(11, 4.5), sharey=True)
+        for ax, drive, color, title in [(axes[0], 0.0, '#257de0', 'target not driven (Ramsey)'),
+                                        (axes[1], omega, '#f47230', f'target locked ({omega * 1e3:g} MHz)')]:
+            t, idle, runs = self.busy_neighbour_curves(drive, **kwargs)
+            for i, run in enumerate(runs):
+                ax.plot(t / 1e3, run, color=color, lw=0.8, alpha=0.35,
+                        label='control runs random gates: each run' if i == 0 else None)
+            ax.plot(t / 1e3, runs.mean(axis=0), color=color, lw=2.5, label=f'average of the {len(runs)} runs')
+            ax.plot(t / 1e3, idle, color='#191919', lw=1.5, ls='--', label='control idle in |0>')
+            ax.set(xlabel='time between the two pulses (us)', ylim=(0, 1), title=title)
+            ax.grid(color='#e7e7e7')
+            ax.legend(loc='lower right', fontsize=8)
+        axes[0].set_ylabel('P(target = 1)')
+        fig.tight_layout()
+        return save_output('busy_neighbour')
+
+    def plot_locking_cz(self, flux, t_cz, omega=0.005, t_max=2000.0):
+        """
+        Spin-locking test 6: locking together with a CZ, (flux, t_cz) from
+        calibrate_cz. Left: the conditional phase while the target waits, with and
+        without a CZ before it; the lock is paused during the flux pulse. Right:
+        what happens if it is not paused: the population the control loses to |2>
+        against the drive strength during the flux pulse. Returns the path.
+        """
+        fig, (left, right) = plt.subplots(1, 2, figsize=(11, 4.5))
+        for cz, style, when in [((flux, t_cz), '-', 'after a CZ'), ((None, None), '--', 'no CZ')]:
+            for drive, color, name in [(0.0, '#257de0', 'idle'), (omega, '#f47230', 'locked')]:
+                t, phase, _ = self.conditional_phase_curve(t_max, *cz, omega=drive)
+                left.plot(t / 1e3, phase, color=color, ls=style, lw=2, label=f'{when}, {name}')
+        left.set(xlabel='waiting time (us)', ylabel='conditional phase (degrees)',
+                 title='the lock keeps the conditional phase', ylim=(-20, 290), yticks=np.arange(0, 271, 45))
+        left.legend(loc='center right', fontsize=8)
+
+        drives = np.linspace(0, omega, 6)
+        leakage = [self.conditional_phase_curve(1.0, flux, t_cz, omega_cz=d, n_points=2)[2] for d in drives]
+        right.plot(drives * 1e3, 100 * np.array(leakage), 'o-', color='#257de0', lw=2, ms=8)
+        right.set(xlabel='locking drive left on during the CZ (MHz)', ylabel='control left in |2> (%)',
+                  title='but the drive must be paused during the CZ')
+        right.set_ylim(bottom=0)
+        for ax in (left, right):
+            ax.grid(color='#e7e7e7')
+        fig.tight_layout()
+        return save_output('locking_cz')
+
+    def plot_pair_locking(self, omega=0.005, t_max=40e3, n_points=101):
+        """
+        Spin-locking test 3: both qubits are in a superposition at the same time.
+        P1 of the target (left) and of the control (right) when neither qubit,
+        only the target, or both are locked. The drives are resonant (see
+        pair_locking_curve), so every oscillation comes from ZZ. Returns the path.
+        """
+        fig, axes = plt.subplots(1, 2, figsize=(11, 4.5), sharey=True)
+        for omega_c, omega_t, color, style, label in [
+                (0.0, 0.0, '#257de0', '-', 'neither locked'),
+                (0.0, omega, '#f47230', '-', 'only target locked'),
+                (omega, omega, '#00b894', '--', 'both locked')]:
+            t, p_control, p_target = self.pair_locking_curve(omega_c, omega_t, t_max, n_points)
+            for ax, p1 in zip(axes, (p_target, p_control)):
+                ax.plot(t / 1e3, p1, color=color, lw=2, ls=style, label=label)
+        for ax, qubit in zip(axes, ('target', 'control')):
+            ax.set(xlabel='time between the two pulses (us)', ylabel=f'P({qubit} = 1)', ylim=(0, 1),
+                   title=qubit)
+            ax.grid(color='#e7e7e7')
+            ax.legend()
+        fig.suptitle(f'both qubits in a superposition: ZZ = {self.static_zz * 1e6:.0f} kHz, '
+                     f'locking drive = {omega * 1e3:g} MHz')
+        fig.tight_layout()
+        return save_output('pair_locking')
 
 
 def save_output(name, text=None, dpi=150):
