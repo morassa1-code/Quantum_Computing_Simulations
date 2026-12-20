@@ -54,7 +54,5 @@ if __name__ == '__main__':
     system.plot_drive_strength()
     system.plot_busy_neighbour()
     system.plot_locking_cz(flux_cz, t_cz)
-    system.plot_busy_neighbour()
-    system.plot_phase_compensation()
     print('figures saved next to', path)
 
