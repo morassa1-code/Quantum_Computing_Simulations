@@ -158,6 +158,7 @@ class Transmon_Resonator_Dynamics(TransmonQubit):
         self._H0 = TWO_PI * self.readout_hamiltonian()
         # normalized so <0|drive_op|1> = 1: a pulse's area is then its rotation angle
         self._drive_op = qt.tensor(qt.Qobj(self.tmon_n_mat / abs(self.tmon_n_mat[0, 1])), id_r)
+        # self._drive_op = qt.tensor(qt.Qobj(self.tmon_n_mat), id_r)
         self.c_ops = [qt.tensor(c, id_r) for c in c_ops]
         if kappa:
             self.c_ops.append(np.sqrt(TWO_PI * kappa) * qt.tensor(id_q, a))
@@ -263,6 +264,7 @@ class Transmon_Resonator_Dynamics(TransmonQubit):
     def g01(self):
         """Coupling of the 0<->1 transition to the resonator, g |<0|n|1>| (GHz)."""
         return self.g * abs(self.tmon_n_mat[0, 1])
+        # return self.g
 
     def ladder_couplings(self):
         """
@@ -528,6 +530,7 @@ def resonator_params(f01, anharmonicity, f_res, chi, n_levels=4, n_res=12):
     tmon = make_transmon(*transmon_params(f01, anharmonicity))
     n01 = abs(tmon.matrixelement_table('n_operator', evals_count=2)[0, 1])
     guess = [f01 - g01 ** 2 / delta, f_res + np.copysign(chi, shift), g01 / n01]
+    # guess = [f01 - g01 ** 2 / delta, f_res + np.copysign(chi, shift), g01]
 
     solution = fsolve(mismatch, guess, epsfcn=1e-10)
     error = np.max(np.abs(mismatch(solution)))
@@ -667,6 +670,7 @@ class Coupled_Transmons:
         e = tmon.eigenvals(self.n_levels)
         n_mat = np.abs(tmon.matrixelement_table('n_operator', evals_count=self.n_levels))
         return e - e[0], np.diag(np.diagonal(n_mat, 1) / n_mat[0, 1], 1)
+        # return e - e[0], np.diag(np.diagonal(n_mat, 1), 1)
 
     def _single_qubit(self, qubit, levels):
         """TransmonQubit (rad/ns) with the f01, anharmonicity, T1 and T_phi of 'control' or 'target'."""
