@@ -7,9 +7,25 @@ import numpy as np
 
 from scqubits_tools import Coupled_Transmons, save_output
 
+COUPLED_QUBITS = {
+    "qB3": {
+        "role": "control",
+        "f01": 5.27, 'anharmonicity': -0.29525, 'f_res': 5.9161, 'chi': -0.000425, 'kappa': 487.030e-6,
+           'flux': -0.002, 't1_measured': 56.81, 't2_ramsey_measured': 22.73, 't2_echo_measured': 37.4},
+    "qB1": {
+        "role": "target",
+        "f01": 5.117234118, 'anharmonicity': -0.29975, 'f_res': 6.0004, 'chi': -0.000250, 'kappa': 441.758e-6,
+           'flux': -0.002, 't1_measured': 46.31, 't2_ramsey_measured': 6.63, 't2_echo_measured': 26.5},
+    "J": 0.002 * 2 * np.pi,  # coupling strength in GHz
+}
 
 if __name__ == '__main__':
-    system = Coupled_Transmons()
+    system = Coupled_Transmons(f_control=COUPLED_QUBITS["qB3"]["f01"], anharmonicity_control=COUPLED_QUBITS["qB3"]["anharmonicity"],
+                                f_target=COUPLED_QUBITS["qB1"]["f01"], anharmonicity_target=COUPLED_QUBITS["qB1"]["anharmonicity"],
+                                g=COUPLED_QUBITS["J"] , f_res_control=COUPLED_QUBITS["qB3"]["f_res"], f_res_target=COUPLED_QUBITS["qB1"]["f_res"],
+                                chi_control=COUPLED_QUBITS["qB3"]["chi"], chi_target=COUPLED_QUBITS["qB1"]["chi"], kappa_control=COUPLED_QUBITS["qB3"]["kappa"], kappa_target=COUPLED_QUBITS["qB1"]["kappa"],
+                                flux_control=COUPLED_QUBITS["qB3"]["flux"], flux_target=COUPLED_QUBITS["qB1"]["flux"],
+                                kappa_res_control=COUPLED_QUBITS["qB3"]["kappa"], kappa_res_target=COUPLED_QUBITS["qB1"]["kappa"])
     flux_cz, t_cz = system.calibrate_cz()
     phases = system.plot_phase_compensation(flux_cz, t_cz)
 
